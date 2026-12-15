@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Blink overlay + main window: core event/invocation permissions",
+  "windows": ["main", "overlay-*"],
+  "permissions": ["core:default"]
+}
