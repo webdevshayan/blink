@@ -16,6 +16,7 @@ pub const EV_ORB_STATE: &str = "orb:state";
 pub const EV_ORB_YIELD: &str = "orb:yield";
 pub const EV_ORB_RIPPLE: &str = "orb:ripple";
 pub const EV_ORB_OBSTACLES: &str = "orb:obstacles";
+pub const EV_ORB_CONFIG: &str = "orb:config";
 pub const EV_ANNOTATION_EMIT: &str = "annotation:emit";
 pub const EV_ANNOTATION_CLEAR: &str = "annotation:clear";
 pub const EV_ANNOTATION_PAUSE: &str = "annotation:pause";
@@ -157,4 +158,11 @@ mod tests {
         let back: AnnotationEmit = serde_json::from_value(v).unwrap();
         assert_eq!(back, payload);
     }
+}
+
+/// The live config surface changed (settings toggle / feel override, Phase 4c).
+/// Carries the full `[orb]` block so every overlay re-reads its physics params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrbConfigChanged {
+    pub orb: crate::config::OrbConfig,
 }

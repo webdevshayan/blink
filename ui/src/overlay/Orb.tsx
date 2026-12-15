@@ -17,6 +17,8 @@ interface OrbProps {
   monitor: number;
   sizePx: number;
   params: PhysicsParams;
+  /** live Phase 4c setting: treat visible window edges as obstacles (§2.4) */
+  windowCollision: boolean;
   initialX: number;
   initialY: number;
   /** pause physics (fullscreen app foregrounded, §6.6) */
@@ -33,8 +35,18 @@ type Mode = "idle" | "drag" | "throw" | "tween";
  * - states: idle / listening / thinking / acting / blocked / error (§3.2)
  * - the user's hand always wins: grabbing emits `orb_grabbed` and any
  *   in-flight agent move is cancelled within 50 ms (§3.3)
+ * - right-click: the Phase 4c settings surface (window-collision toggle,
+ *   reset position) — the only menu the Orb owns
  */
-export default function Orb({ monitor, sizePx, params, initialX, initialY, suspended }: OrbProps) {
+export default function Orb({
+  monitor,
+  sizePx,
+  params,
+  windowCollision,
+  initialX,
+  initialY,
+  suspended,
+}: OrbProps) {
   const ref = useRef<HTMLDivElement>(null);
   const pos = useRef({ x: initialX, y: initialY });
   const mode = useRef<Mode>("idle");
@@ -45,6 +57,7 @@ export default function Orb({ monitor, sizePx, params, initialX, initialY, suspe
   const grabOffset = useRef({ x: 0, y: 0 });
   const [state, setState] = useState<OrbState>("idle");
   const [dragging, setDragging] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   const paint = useCallback(() => {
     if (ref.current) {
@@ -82,6 +95,7 @@ export default function Orb({ monitor, sizePx, params, initialX, initialY, suspe
   // ---- drag (user) ---------------------------------------------------------
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      setMenu(null);
       haltAll();
       mode.current = "drag";
       setDragging(true);
@@ -151,6 +165,49 @@ export default function Orb({ monitor, sizePx, params, initialX, initialY, suspe
     [haltAll, monitor, paint, params, report, sizePx, suspended],
   );
 
+  // ---- settings surface (Phase 4c) ----------------------------------------
+  const onContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    // Keep the 172px menu inside the monitor window.
+    const x = Math.min(e.clientX, window.innerWidth - 186);
+    const y = Math.min(e.clientY, window.innerHeight - 120);
+    setMenu({ x: Math.max(4, x), y: Math.max(4, y) });
+  }, []);
+
+  const toggleWindowCollision = useCallback(() => {
+    setMenu(null);
+    void invoke("orb_set_window_collision", { enabled: !windowCollision }).catch(() => {});
+  }, [windowCollision]);
+
+  const resetPosition = useCallback(() => {
+    setMenu(null);
+    void invoke("orb_reset_position").catch(() => {});
+  }, []);
+
+  // Dismiss the menu on Escape or any click outside it.
+  useEffect(() => {
+    if (menu === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    const onDown = (e: PointerEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && el.closest(".orb-menu")) return;
+      setMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [menu]);
+
+  // Keep the velocity sampler in lockstep with the live config (§2.6 feel).
+  useEffect(() => {
+    sampler.current = new VelocitySampler(params.velocityWindowMs);
+  }, [params.velocityWindowMs]);
+
   // ---- agent moves (§3.1) --------------------------------------------------
   useEffect(() => {
     const unlisteners: Promise<UnlistenFn>[] = [];
@@ -206,17 +263,41 @@ export default function Orb({ monitor, sizePx, params, initialX, initialY, suspe
   }, []);
 
   return (
-    <div
-      ref={ref}
-      className={`orb orb--${state}${dragging ? " orb--dragging" : ""}`}
-      style={{ width: sizePx, height: sizePx }}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-      data-state={state}
-      aria-label={`Blink orb: ${state}`}
-    />
+    <>
+      <div
+        ref={ref}
+        className={`orb orb--${state}${dragging ? " orb--dragging" : ""}`}
+        style={{ width: sizePx, height: sizePx }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onContextMenu={onContextMenu}
+        data-state={state}
+        aria-label={`Blink orb: ${state}`}
+      />
+      {menu !== null && (
+        <div className="orb-menu" style={{ left: menu.x, top: menu.y }} role="menu">
+          <button
+            type="button"
+            className="orb-menu__item"
+            role="menuitem"
+            onClick={toggleWindowCollision}
+          >
+            Window collision: {windowCollision ? "on" : "off"}
+          </button>
+          <button
+            type="button"
+            className="orb-menu__item"
+            role="menuitem"
+            onClick={resetPosition}
+          >
+            Reset position
+          </button>
+          <div className="orb-menu__hint">right-click the orb to reopen</div>
+        </div>
+      )}
+    </>
   );
 }
 

@@ -22,7 +22,12 @@ Linux for the pure layers; the Windows glue compiles only on a Windows host
 
 Phase 2 (§2.4 advanced window-collision): physics supports arbitrary obstacle
 rects (tested), config flag `window_collision` ships the visible top-level
-window rects to the overlay. Toggle UI in settings lands with Phase 5.
+window rects to the overlay. Live toggle shipped in the Phase 4c settings
+surface: right-click the Orb -> "Window collision: on/off" (flips the flag,
+persists config.toml, re-ships or clears the obstacle rects on every overlay)
+plus "Reset position" (spec default resting spot, clamped + persisted) and
+`orb_apply_feel` for clamped live feel knobs (size/friction/restitution/
+thresholds) rebroadcast via `orb:config`.
 
 ## Verification boundary
 

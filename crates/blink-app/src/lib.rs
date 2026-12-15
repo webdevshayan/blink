@@ -423,6 +423,59 @@ pub fn get_config(runtime: Runtime<'_>) -> BlinkConfig {
     runtime.lock().unwrap().config.clone()
 }
 
+/// Visible top-level window rects for one monitor, monitor-local logical px
+/// (§2.4). Shared by `overlay_ready` and the live window-collision toggle.
+fn window_rects_for(m: &tauri::Monitor) -> Vec<[f64; 4]> {
+    let sf = m.scale_factor();
+    let p = m.position();
+    blink_overlay::orb_window::top_level_window_rects()
+        .into_iter()
+        .map(|r| {
+            [
+                (r.left as f64 - p.x as f64) / sf,
+                (r.top as f64 - p.y as f64) / sf,
+                (r.right as f64 - p.x as f64) / sf,
+                (r.bottom as f64 - p.y as f64) / sf,
+            ]
+        })
+        .collect()
+}
+
+/// Re-ship obstacles to every overlay after a `window_collision` flip.
+fn rebroadcast_obstacles(app: &AppHandle, rt: &OrbRuntime) {
+    if !rt.config.orb.window_collision {
+        for label in OverlayManager::labels(app) {
+            let _ = app.emit_to(&label, EV_ORB_OBSTACLES, Obstacles { monitor: monitor_index_of_label(label), rects: Vec::new() });
+        }
+        return;
+    }
+    let monitors = app.available_monitors().unwrap_or_default();
+    for (idx, m) in monitors.iter().enumerate() {
+        let rects = window_rects_for(m);
+        let _ = app.emit_to(
+            &blink_overlay::orb_window::overlay_label(idx),
+            EV_ORB_OBSTACLES,
+            Obstacles { monitor: idx, rects },
+        );
+    }
+}
+
+fn monitor_index_of_label(label: String) -> usize {
+    label
+        .strip_prefix("overlay-")
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+/// Broadcast the current `[orb]` config so every overlay re-reads its
+/// physics params live (Phase 4c settings surface).
+fn broadcast_config(app: &AppHandle, orb: &blink_orb::config::OrbConfig) {
+    let payload = OrbConfigChanged { orb: orb.clone() };
+    for label in OverlayManager::labels(app) {
+        let _ = app.emit_to(&label, EV_ORB_CONFIG, payload.clone());
+    }
+}
+
 /// Overlay window handshake: registers itself and receives the Orb if it
 /// currently lives on this monitor (§6.3).
 #[tauri::command]
@@ -445,24 +498,106 @@ pub fn overlay_ready(
         }
         // Advanced collision mode: ship visible window rects (§2.4).
         if rt.config.orb.window_collision {
-            let sf = m.scale_factor();
-            let p = m.position();
-            let rects: Vec<[f64; 4]> = blink_overlay::orb_window::top_level_window_rects()
-                .into_iter()
-                .map(|r| {
-                    [
-                        (r.left as f64 - p.x as f64) / sf,
-                        (r.top as f64 - p.y as f64) / sf,
-                        (r.right as f64 - p.x as f64) / sf,
-                        (r.bottom as f64 - p.y as f64) / sf,
-                    ]
-                })
-                .collect();
+            let rects = window_rects_for(m);
             let _ = app.emit_to(window.label(), EV_ORB_OBSTACLES, Obstacles { monitor, rects });
         }
     }
     let _ = window.set_ignore_cursor_events(true);
     serde_json::json!({ "ok": true })
+}
+
+// ---------------------------------------------------------------------------
+// Settings surface (Phase 4c): live feel knobs + window-collision toggle
+// ---------------------------------------------------------------------------
+
+/// Apply clamped feel knobs live, persist them, and rebroadcast the config.
+#[tauri::command]
+pub fn orb_apply_feel(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+    over: blink_orb::config::OrbFeelOverride,
+) -> Result<serde_json::Value, CommandError> {
+    let snapshot = {
+        let mut rt = runtime.lock().unwrap();
+        over.apply_to(&mut rt.config.orb);
+        rt.config
+            .orb
+            .validate()
+            .map_err(|e| CommandError { error: e.to_string() })?;
+        rt.persist(&app);
+        rt.config.orb.clone()
+    };
+    broadcast_config(&app, &snapshot);
+    Ok(serde_json::json!({ "ok": true, "orb": snapshot }))
+}
+
+/// Flip the Phase-2 advanced window-collision mode live (§2.4). Ships (or
+/// clears) the visible window rects on every overlay and persists the flag.
+#[tauri::command]
+pub fn orb_set_window_collision(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+    enabled: bool,
+) -> Result<serde_json::Value, CommandError> {
+    let snapshot = {
+        let mut rt = runtime.lock().unwrap();
+        rt.config.orb.window_collision = enabled;
+        rt.persist(&app);
+        rt.config.orb.clone()
+    };
+    {
+        let rt = runtime.lock().unwrap();
+        rebroadcast_obstacles(&app, &rt);
+    }
+    broadcast_config(&app, &snapshot);
+    Ok(serde_json::json!({ "ok": true, "window_collision": enabled }))
+}
+
+/// Settings "reset position": put the Orb back at the spec default resting
+/// spot, clamped onto the current desktop, persisted (§2.6 + §2.5).
+#[tauri::command]
+pub fn orb_reset_position(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+) -> Result<serde_json::Value, CommandError> {
+    let defaults = blink_orb::config::OrbConfig::default();
+    let (label, lx, ly) = {
+        let mut rt = runtime.lock().unwrap();
+        rt.orb_pos = (defaults.x, defaults.y);
+        if let Ok(monitors) = app.available_monitors() {
+            if let Some(b) = desktop_bounds(&monitors) {
+                let (min_x, min_y, max_x, max_y) = (b.0, b.1, b.2 - defaults.size_px, b.3 - defaults.size_px);
+                rt.orb_pos.0 = rt.orb_pos.0.clamp(min_x, max_x);
+                rt.orb_pos.1 = rt.orb_pos.1.clamp(min_y, max_y);
+            }
+        }
+        let (idx, monitor) = monitor_at(&app, rt.orb_pos.0, rt.orb_pos.1)
+            .ok_or_else(|| CommandError { error: "desktop has no monitors".into() })?;
+        rt.current_monitor = idx;
+        rt.persist(&app);
+        let (lx, ly) = to_local(&monitor, rt.orb_pos.0, rt.orb_pos.1);
+        (blink_overlay::orb_window::overlay_label(idx), lx, ly)
+    };
+    // Detach everywhere, re-attach where the Orb now lives. The detach
+    // payload carries each overlay's own monitor index so the UI unmounts.
+    for l in OverlayManager::labels(&app) {
+        if l != label {
+            let _ = app.emit_to(
+                &l,
+                EV_ORB_DETACH,
+                OrbDetach { monitor: monitor_index_of_label(l.clone()) },
+            );
+        }
+    }
+    let idx = monitor_index_of_label(label.clone());
+    let size_px = runtime.lock().unwrap().config.orb.size_px;
+    let _ = app.emit_to(
+        &label,
+        EV_ORB_ATTACH,
+        OrbAttach { monitor: idx, x: lx, y: ly, size_px },
+    );
+    blink_overlay::orb_window::update_hitbox(idx, lx, ly, size_px);
+    Ok(serde_json::json!({ "ok": true, "x": lx, "y": ly }))
 }
 
 // ---------------------------------------------------------------------------
@@ -518,7 +653,10 @@ pub fn run() {
             annotations_clear,
             task_complete,
             get_config,
-            overlay_ready
+            overlay_ready,
+            orb_apply_feel,
+            orb_set_window_collision,
+            orb_reset_position
         ])
         .build(tauri::generate_context!())
         .expect("failed to build blink")
