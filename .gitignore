@@ -1,0 +1,15 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node / UI
+node_modules
+ui/dist
+
+# Local runtime config (user-tunable feel settings)
+config.toml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
