@@ -95,6 +95,10 @@ pub struct AnnotationEmit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnnotationClear {
     pub task_id: Option<String>,
+    /// `true` = wipe only user-drawn shapes (hotkey lane); otherwise this is
+    /// an agent/task clear. Serde default keeps old payloads valid.
+    #[serde(default)]
+    pub user_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

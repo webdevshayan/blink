@@ -149,16 +149,26 @@ pub fn annotate(
     runtime: Runtime<'_>,
     primitive: Annotation,
     task_id: Option<String>,
+    user_drawn: Option<bool>,
 ) -> Result<serde_json::Value, CommandError> {
     if let Err(e) = primitive.validate() {
         return Err(CommandError { error: e.to_string() });
     }
 
     // Clear is an action, not a shape: wipe every overlay (§4.1).
+    let user_drawn = user_drawn.unwrap_or(false);
     if matches!(primitive, Annotation::Clear) {
-        let cleared = runtime.lock().unwrap().store.clear_all();
+        let cleared = if user_drawn {
+            runtime.lock().unwrap().store.clear_user()
+        } else {
+            runtime.lock().unwrap().store.clear_all()
+        };
         for label in OverlayManager::labels(&app) {
-            let _ = app.emit_to(&label, EV_ANNOTATION_CLEAR, AnnotationClear { task_id: None });
+            let _ = app.emit_to(
+                &label,
+                EV_ANNOTATION_CLEAR,
+                AnnotationClear { task_id: None, user_only: user_drawn },
+            );
         }
         return Ok(serde_json::json!({ "ok": true, "cleared": cleared }));
     }
@@ -167,7 +177,7 @@ pub fn annotate(
         let mut rt = runtime.lock().unwrap();
         let id = rt
             .store
-            .apply(primitive.clone(), false, task_id)
+            .apply(primitive.clone(), user_drawn, task_id)
             .map_err(|e| CommandError { error: e.to_string() })?;
         let duration_ms = match &primitive {
             Annotation::Laser { .. } => Some(LASER_FADE_MS),
@@ -195,7 +205,7 @@ pub fn annotate(
         },
         1.0 / sf,
     );
-    let payload = AnnotationEmit { id, primitive: local, duration_ms, user_drawn: false };
+    let payload = AnnotationEmit { id, primitive: local, duration_ms, user_drawn };
     let label = OverlayManager::labels(&app)
         .into_iter()
         .find(|l| l == &overlay_label_for(&app, &monitor))
@@ -391,7 +401,7 @@ pub fn annotations_clear(
         None => runtime.lock().unwrap().store.clear_all(),
     };
     for label in OverlayManager::labels(&app) {
-        let _ = app.emit_to(&label, EV_ANNOTATION_CLEAR, AnnotationClear { task_id });
+        let _ = app.emit_to(&label, EV_ANNOTATION_CLEAR, AnnotationClear { task_id, user_only: false });
     }
     serde_json::json!({ "ok": true, "cleared": cleared })
 }
@@ -405,7 +415,7 @@ pub fn task_complete(
 ) -> serde_json::Value {
     let cleared = runtime.lock().unwrap().store.clear_task(&task_id);
     for label in OverlayManager::labels(&app) {
-        let _ = app.emit_to(&label, EV_ANNOTATION_CLEAR, AnnotationClear { task_id: Some(task_id.clone()) });
+        let _ = app.emit_to(&label, EV_ANNOTATION_CLEAR, AnnotationClear { task_id: Some(task_id.clone()), user_only: false });
     }
     let ev = runtime
         .lock()
@@ -600,6 +610,53 @@ pub fn orb_reset_position(
     Ok(serde_json::json!({ "ok": true, "x": lx, "y": ly }))
 }
 
+/// `annotate` for the user lane (Phase 4c): shapes arrive already in
+/// monitor-local logical px from the overlay canvas, so no desktop-space
+/// conversion happens here. User shapes persist until cleared (§4.1).
+#[tauri::command]
+pub fn annotate_user(
+    app: AppHandle,
+    runtime: Runtime<'_>,
+    primitive: Annotation,
+    monitor: usize,
+) -> Result<serde_json::Value, CommandError> {
+    if let Err(e) = primitive.validate() {
+        return Err(CommandError { error: e.to_string() });
+    }
+    let (id, duration_ms) = {
+        let mut rt = runtime.lock().unwrap();
+        let id = rt
+            .store
+            .apply(primitive.clone(), true, None)
+            .map_err(|e| CommandError { error: e.to_string() })?;
+        let duration_ms = match &primitive {
+            Annotation::Laser { .. } => Some(LASER_FADE_MS),
+            _ => None,
+        };
+        (id, duration_ms)
+    };
+    let label = blink_overlay::orb_window::overlay_label(monitor);
+    let payload = AnnotationEmit { id, primitive, duration_ms, user_drawn: true };
+    app.emit_to(&label, EV_ANNOTATION_EMIT, payload)
+        .map_err(|e| CommandError { error: e.to_string() })?;
+    Ok(serde_json::json!({ "ok": true, "id": id }))
+}
+
+/// User hotkey clear (Ctrl+Shift+Backspace, §4.1): wipe user-drawn shapes
+/// everywhere; agent annotations keep their own fade clocks.
+#[tauri::command]
+pub fn annotations_clear_user(app: AppHandle, runtime: Runtime<'_>) -> serde_json::Value {
+    let cleared = runtime.lock().unwrap().store.clear_user();
+    for label in OverlayManager::labels(&app) {
+        let _ = app.emit_to(
+            &label,
+            EV_ANNOTATION_CLEAR,
+            AnnotationClear { task_id: None, user_only: true },
+        );
+    }
+    serde_json::json!({ "ok": true, "cleared": cleared })
+}
+
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
@@ -656,7 +713,9 @@ pub fn run() {
             overlay_ready,
             orb_apply_feel,
             orb_set_window_collision,
-            orb_reset_position
+            orb_reset_position,
+            annotate_user,
+            annotations_clear_user
         ])
         .build(tauri::generate_context!())
         .expect("failed to build blink")

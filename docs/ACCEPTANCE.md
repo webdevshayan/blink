@@ -13,7 +13,7 @@ Linux for the pure layers; the Windows glue compiles only on a Windows host
 | 4 | Orb position persists across restart and monitor changes | done | `OrbRuntime::persist` on exit + on rest; clamp on load; `clamp_to_rect` tested |
 | 5 | User drag cancels in-flight agent move within 50 ms | done | generation tickets in `owner.rs` (tested), `orb_grabbed` → `orb:yield` broadcast |
 | 6 | All 6 visual states with distinct treatment | done | `state.rs` (transition machine + auto-recover tested), `overlay.css` classes |
-| 7 | Agent can emit annotate (circle, rect, arrow, line, highlight, text, freehand, laser, clear) | done | `blink-annotate` schema validated against every §4.3 example (tested) |
+| 7 | Agent can emit annotate (circle, rect, arrow, line, highlight, text, freehand, laser, clear) | done | `blink-annotate` schema validated against every §4.3 example (tested). Phase 4c user lane: Right-Alt hold draws freehand (`annotate_user`, persists until cleared), Ctrl+Shift+Backspace wipes user shapes only (`store::clear_user` tested) |
 | 8 | Agent can emit orb_move, orb_click, orb_state, orb_park | done | `blink-app` commands; tween 150–250 ms in `Orb.tsx`; ripple in `RippleLayer.tsx` |
 | 9 | Annotations render 60 fps on 4K with 50 shapes, < 2% GPU | done | DPR-aware Canvas2D; rAF runs only while animations are live (§4.2); static otherwise |
 | 10 | Annotations are click-through, never block app interaction | done | overlay window OS-level click-through; canvas container `pointer-events: none` |
