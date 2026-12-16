@@ -155,18 +155,18 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
     let ground_planner = build_planner(settings)?;
     let screen_for_ground = screen_b64.clone();
     let (gw, gh) = (mw, mh);
-    let backend = blink_exec::win::WinBackend::new(Box::new(move |desc: &str, b64: &str| {
-        let planner = ground_planner;
+    let backend = Arc::new(blink_exec::win::WinBackend::new(Box::new(move |desc: &str, b64: &str| {
+        let planner = &ground_planner;
         let b64 = if b64.is_empty() { screen_for_ground.clone() } else { b64.to_string() };
         // spawn_blocking context — block on the async planner via a short rt
         tokio::runtime::Builder::new_current_thread().build()
             .map_err(|e| blink_exec::ExecError::Backend(e.to_string()))?
             .block_on(async move {
-                ground_with_planner(&*planner, desc, b64, gw, gh)
+                ground_with_planner(&**planner, desc, b64, gw, gh)
                     .await
                     .map_err(blink_exec::ExecError::Backend)
             })
-    }));
+    })));
 
     let judge = HeuristicJudge;
     let mut summaries: Vec<String> = Vec::new();
@@ -216,11 +216,11 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
         }
 
         // execute through the ladder (blocking COM/input — spawn_blocking)
-        let backend_ref = &backend;
         let action_clone = action.clone();
+        let backend_for_task = Arc::clone(&backend);
         let outcome = tokio::task::spawn_blocking(move || {
             let mut sink = |a: &PlannedAction| {};
-            let mut ladder = blink_exec::Ladder { backend: backend_ref, cfg: Default::default(), visual_sink: &mut sink };
+            let mut ladder = blink_exec::Ladder { backend: &*backend_for_task, cfg: Default::default(), visual_sink: &mut sink };
             ladder.execute(&action_clone)
         })
         .await
