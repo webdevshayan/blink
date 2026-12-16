@@ -6,6 +6,7 @@
 //! "visual autopilot" mode; this module is the tool-first pipeline the spec
 //! mandates.
 
+use base64::Engine as _;
 use blink_llm::{Planner, PlanContext, PlannedAction};
 use blink_safety::{GateDecision, GateManager, HeuristicJudge, Judgement};
 use serde_json::json;
@@ -48,7 +49,8 @@ fn build_planner(settings: &Settings) -> Result<Box<dyn Planner>, String> {
         "local" => Ok(Box::new(blink_llm::OllamaPlanner::new(&settings.local_model)
             .with_base_url(&settings.ollama_base_url))),
         _ => {
-            let key = blink_models::load_key(blink_models::KeySlot::OpenRouter)?
+            let key = blink_models::load_key(blink_models::KeySlot::OpenRouter)
+                .map_err(|e| e.to_string())?
                 .ok_or("Add your OpenRouter key in Settings → BYOK first.")?;
             if settings.cloud_model.trim().is_empty() {
                 return Err("Pick a cloud model in Settings first.".into());
@@ -114,6 +116,7 @@ pub async fn run_goal(app: AppHandle, goal: String) -> Result<String, String> {
 }
 
 async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let planner = build_planner(settings)?;
     let (mw, mh, _mx, _my, scale) = crate::primary_monitor();
 

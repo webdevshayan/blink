@@ -13,15 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::settings::{KeySlot, Settings};
+use blink_asr::StreamingAsr as _;
+use blink_models::KeySlot;
+use crate::settings::Settings;
 
 pub struct VoiceState {
     /// mono 16 kHz capture ring (fed by the realtime callback)
     pub ring: Arc<Mutex<PcmRing>>,
     /// push-to-talk: buffered ring at press, drained at release
     pub ptt_ring: Arc<Mutex<PcmRing>>,
-    pub ptt_armed: AtomicBool,
-    pub always_on: AtomicBool,
+    pub ptt_armed: Arc<AtomicBool>,
+    pub always_on: Arc<AtomicBool>,
     pub active: AtomicBool,
 }
 
@@ -30,8 +32,8 @@ impl Default for VoiceState {
         Self {
             ring: Arc::new(Mutex::new(PcmRing::new(16000 * 30))), // 30 s @16k
             ptt_ring: Arc::new(Mutex::new(PcmRing::new(16000 * 30))),
-            ptt_armed: AtomicBool::new(false),
-            always_on: AtomicBool::new(false),
+            ptt_armed: Arc::new(AtomicBool::new(false)),
+            always_on: Arc::new(AtomicBool::new(false)),
             active: AtomicBool::new(false),
         }
     }
@@ -39,8 +41,11 @@ impl Default for VoiceState {
 
 fn asr_from_settings() -> Result<CloudAsr, String> {
     let s = Settings::load();
-    let key = blink_models::load_key(KeySlot::Asr)?
-        .or_else(|| blink_models::load_key(KeySlot::OpenRouter)?);
+    let from_slot = |slot: KeySlot| blink_models::load_key(slot).map_err(|e| e.to_string());
+    let key = match from_slot(KeySlot::Asr)? {
+        Some(k) => Some(k),
+        None => from_slot(KeySlot::OpenRouter)?,
+    };
     let key = key.ok_or("Add an ASR key (Settings → BYOK → ASR) or reuse your OpenRouter key.")?;
     Ok(CloudAsr::new(&s.asr_base_url, key, &s.asr_model))
 }
