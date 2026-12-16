@@ -7,6 +7,9 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  // Pin PostCSS to nothing: the overlay is plain CSS, and an empty inline config
+  // stops Vite from walking up into a parent workspace's postcss.config.mjs.
+  css: { postcss: { plugins: [] } },
   server: { strictPort: true },
   build: {
     rollupOptions: {

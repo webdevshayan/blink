@@ -95,6 +95,8 @@ export interface AnnotationEmit {
 
 export interface AnnotationClear {
   task_id: string | null;
+  /** true = wipe only user-drawn shapes (Phase 4c hotkey lane) */
+  user_only?: boolean;
 }
 
 export interface AnnotationPause {
