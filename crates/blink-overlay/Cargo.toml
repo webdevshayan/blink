@@ -11,13 +11,3 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-# Window glue (overlay windows, DPI, multi-monitor, Win32 hooks) compiles only
-# on Windows; the pure logic below is platform-independent and fully tested.
-[target.'cfg(windows)'.dependencies]
-tauri = { version = "2" }
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_UI_Accessibility",
-    "Win32_UI_WindowsAndMessaging",
-] }

@@ -1,16 +1,12 @@
-//! blink-overlay — visual-layer runtime logic.
+//! blink-overlay — visual-layer runtime logic (fully pure).
 //!
-//! Pure, platform-independent modules:
 //! - [`orb_physics`]: momentum / friction / bounce model (spec §2)
 //! - [`annotation_store`]: primitive lifecycle, fades, task-scoped clears (§4.5)
+//! - [`events`]: overlay-domain event contracts (fullscreen pause, §6.6)
 //!
-//! Windows-only glue (kept behind `cfg(windows)`):
-//! - [`orb_window`]: overlay window spawning, DPI, multi-monitor, hit-test
-//!   toggling, fullscreen and display-change hooks (§6)
+//! The native Win32 shell lives in `blink-app/src/shell.rs`; nothing here
+//! touches the OS any more, so this crate builds and tests everywhere.
 
 pub mod annotation_store;
 pub mod events;
 pub mod orb_physics;
-
-#[cfg(windows)]
-pub mod orb_window;

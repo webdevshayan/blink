@@ -4,24 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Blink desktop shell — Tauri 2 runtime wiring the Orb + annotation overlay"
+description = "Blink desktop shell — native Win32 runtime wiring the Orb + annotation overlay (no WebView, no Tauri, no GPU stack)"
 
 [dependencies]
-
-# The desktop shell targets Windows; everything below compiles only there, so
-# `cargo test` on other platforms still verifies the pure crates end-to-end.
-[target.'cfg(windows)'.dependencies]
+# The runtime core, control server and rasterizer are platform-agnostic and
+# build + test everywhere; only the Win32 shell is gated behind cfg(windows).
 blink-annotate = { workspace = true }
 blink-orb = { workspace = true }
 blink-overlay = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tauri = { version = "2" }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(windows)'.build-dependencies]
-tauri-build = { version = "2" }

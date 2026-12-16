@@ -16,26 +16,28 @@ blink/
 ├── crates/
 │   ├── blink-annotate/    # annotation schema: 9 primitives, validation, tool-call serde
 │   ├── blink-orb/         # state machine, ownership/yield, event contracts, config.toml
-│   ├── blink-overlay/     # orb physics, annotation lifecycle store, Windows overlay glue
-│   └── blink-app/         # Tauri 2 shell: commands, event routing, persistence
+│   ├── blink-overlay/     # orb physics, annotation lifecycle store (pure)
+│   └── blink-app/         # native Win32 shell: layered windows, control server, hooks
+├── (ui/ kept for reference — the native shell replaced the webview layer)
 ├── ui/
 │   └── src/overlay/       # React: Orb.tsx, AnnotationCanvas.tsx, physics.ts (rAF loop)
 └── docs/                  # master-prompt addendum + acceptance criteria mapping
 ```
 
-**One overlay window per monitor** (Tauri 2, transparent + always-on-top +
-`WS_EX_NOACTIVATE`) hosts both the Orb (DOM, GPU-composited) and the
-annotation Canvas2D layer. The whole window is OS-level click-through; a 60 Hz
-cursor poller re-enables hit-testing only over the Orb.
+**One layered window per monitor** (pure Win32: transparent + always-on-top +
+`WS_EX_NOACTIVATE` + `UpdateLayeredWindow`) hosts both the Orb and the
+annotation canvas, painted by a built-in premultiplied-BGRA software
+rasterizer — no WebView2, no Tauri, no GPU stack, nothing to install. The
+window is OS-level click-through; a poller re-enables hit-testing only over
+the Orb (and while the user drags or holds Right-Alt).
 
 ## Build (Windows)
 
 ```powershell
 # toolchain: rustup (MSVC) + Node 20+
 npm --prefix ui install
-cargo install tauri-cli --version "^2"
-cargo tauri dev          # dev run
-cargo tauri build        # NSIS installer
+cargo run -p blink-app   # dev run (Windows)
+cargo build --release -p blink-app   # portable Blink.exe
 ```
 
 Pure crates build and test everywhere (window glue is `cfg(windows)`):
@@ -73,7 +75,8 @@ gone (§2.5–2.6).
 `annotate`, `orb_move`, `orb_click`, `orb_state`, `orb_park` — plus runtime
 commands `orb_grabbed` / `orb_released` / `orb_moved_to` / `orb_hitbox` /
 `annotations_clear` / `task_complete`. All Orb + annotation traffic rides
-Tauri events (`orb:*`, `annotation:*`, `overlay:fullscreen`) with serde
+A loopback-only JSON control server (127.0.0.1:7777) exposes the same
+agent tool schema the tauri commands used to serve
 contracts mirrored 1:1 between `crates/blink-orb/src/events.rs` and
 `ui/src/overlay/types.ts`.
 

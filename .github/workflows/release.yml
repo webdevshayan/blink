@@ -1,9 +1,9 @@
 name: release
 
-# Blink ships as a Windows desktop agent, so the v0 release is built on a real
-# Windows runner (MSVC toolchain, WebView2 SDK) — not cross-compiled. Tag a
-# v* ref and this workflow builds the Tauri 2 shell, stages a portable zip and
-# publishes the GitHub release.
+# Blink ships as a native Windows desktop app: a plain Rust build on a real
+# Windows runner (MSVC toolchain) produces Blink.exe with zero runtime
+# dependencies — no WebView2, no Tauri, no GPU stack. Tag a v* ref and this
+# workflow stages a portable zip and publishes the GitHub release.
 
 on:
   push:
@@ -26,14 +26,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Build the UI (tsc + vite)
-        run: npm --prefix ui ci && npm --prefix ui run build
-
-      - name: Build the Tauri shell (release)
+      - name: Build the native shell (release)
         run: cargo build --release -p blink-app
 
       - name: Stage the portable zip
@@ -61,5 +54,5 @@ jobs:
           gh release create "$TAG" \
             "dist/blink-${VERSION}-x86_64-windows.zip" \
             "dist/sha256sums.txt" \
-            --title "Blink ${TAG} — v0 public release (Windows)" \
-            --notes "First public Blink release for Windows x86-64. Portable zip: Blink.exe (Tauri 2 shell with the Orb, live settings and the Right-Alt annotation lanes), config.example.toml, docs. Requires WebView2 Runtime (see INSTALL-WINDOWS.txt inside the zip). Checksums in sha256sums.txt."
+            --title "Blink ${TAG} — native Windows release" \
+            --notes "Blink is a native Windows desktop app: Blink.exe has zero runtime dependencies — no WebView2, no Tauri, no GPU stack, nothing to install. The zip is portable: Blink.exe (the Orb, live settings, Right-Alt annotation lanes, agent control server on 127.0.0.1:7777), config.example.toml, docs. See INSTALL-WINDOWS.txt inside the zip. Checksums in sha256sums.txt."
