@@ -96,13 +96,13 @@ mod uia {
     /// for per-action frequency.
     fn bstr_variant(name: &str) -> VARIANT {
         let mut v = VARIANT::default();
-        v.Anonymous.Anonymous = VARIANT_0_0 {
+        v.Anonymous.Anonymous = ManuallyDrop::new(VARIANT_0_0 {
             vt: VT_BSTR,
             wReserved1: 0,
             wReserved2: 0,
             wReserved3: 0,
             Anonymous: VARIANT_0_0_0 { bstrVal: ManuallyDrop::new(BSTR::from(name)) },
-        };
+        });
         v
     }
 
@@ -195,7 +195,7 @@ mod ocr_engine {
     pub fn find_text(bgra: &[u8], width: i32, height: i32, query: &str) -> Result<Option<Region>, String> {
         unsafe {
             let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-                .ok_or("OCR engine unavailable (install a Windows language pack)")?;
+                .map_err(|_| "OCR engine unavailable (install a Windows language pack)")?;
             let stream = InMemoryRandomAccessStream::new().map_err(|e| e.to_string())?;
             let writer = DataWriter::CreateDataWriter(&stream).map_err(|e| e.to_string())?;
             writer.WriteBytes(bgra).map_err(|e| e.to_string())?;
@@ -344,16 +344,16 @@ impl AutomationBackend for WinBackend {
             let text = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
             if unsafe { IsWindowVisible(hwnd) }.as_bool() && text.contains(unsafe { &*(*want) }) {
                 unsafe { **found = Some(hwnd.0 as isize) };
-                false
+                BOOL(0)
             } else {
-                true
+                BOOL(1)
             }
         }
         let payload = (&want as *const String, &mut found as *mut Option<isize>);
         unsafe {
             let _ = EnumWindows(Some(cb), LPARAM(&payload as *const _ as isize));
             if let Some(h) = found {
-                let hwnd = HWND(h as *mut _);
+                let hwnd = HWND(h);
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
@@ -369,7 +369,7 @@ impl AutomationBackend for WinBackend {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd.0.is_null() {
+            if hwnd.0 == 0 {
                 return Ok(None);
             }
             let mut buf = [0u16; 512];
