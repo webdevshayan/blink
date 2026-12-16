@@ -9,7 +9,10 @@
 //!
 //! The agent drives the Orb exactly like before: the loopback-only JSON
 //! server (`crate::ipc`, 127.0.0.1:7777) exposes the same tool schema the
-//! tauri commands once served. No webview, no hidden windows, no console.
+//! tauri commands once served - now token-protected per repo issue #5
+//! (per-session bearer token in process memory, loopback-only bind guard,
+//! rate limit + request size cap, all fail closed). No webview, no hidden
+//! windows, no console.
 
 pub mod ipc;
 pub mod runtime;

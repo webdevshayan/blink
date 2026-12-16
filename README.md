@@ -75,7 +75,13 @@ gone (§2.5–2.6).
 commands `orb_grabbed` / `orb_released` / `orb_moved_to` / `orb_hitbox` /
 `annotations_clear` / `task_complete`. All Orb + annotation traffic rides
 A loopback-only JSON control server (127.0.0.1:7777) exposes the same
-agent tool schema the tauri commands used to serve
+agent tool schema the tauri commands used to serve. It is token-protected
+(repo issue #5): a per-session bearer token is generated at app start and
+lives in process memory only - every request needs
+`Authorization: Bearer <token>` (or `X-Blink-Token:`), unauthenticated
+calls get HTTP 401 without reaching the tool layer. The bind address is
+fail-closed loopback-only (127.0.0.0/8 or ::1), requests are rate-limited
+(429) and bodies over 1 MiB are refused (413).
 contracts mirrored 1:1 between `crates/blink-orb/src/events.rs` and
 `ui/src/overlay/types.ts`.
 

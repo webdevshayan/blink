@@ -52,6 +52,11 @@ struct Ripple {
 struct BlinkApp {
     shared: Shared,
     paint_rx: Receiver<Event>,
+    /// Per-session control-server token (repo issue #5): generated once at
+    /// app start and held here, in process memory, by the UI layer. Never
+    /// written to disk, never placed in an env var, never logged; the only
+    /// string form leaves the process via the explicit copy button above.
+    session_token: Option<Arc<ipc::SessionToken>>,
     ripples: Vec<Ripple>,
     stroke: Option<Vec<Pos2>>,
     drag: Option<DragState>,
@@ -66,10 +71,20 @@ impl BlinkApp {
     fn new() -> Self {
         let shared: Shared = Arc::new(Mutex::new(OrbRuntime::load(&config_file())));
         let (paint_tx, paint_rx) = channel();
+        // Gate 1 + gate 2 (repo issue #5): one token per session, loopback
+        // bind enforced inside ipc::serve (fail closed + logged on refusal).
+        let token = Arc::new(ipc::SessionToken::generate());
         {
             let shared = Arc::clone(&shared);
+            let token = Arc::clone(&token);
             std::thread::spawn(move || {
-                if let Err(e) = ipc::serve(shared, paint_tx, ipc::DEFAULT_PORT) {
+                if let Err(e) = ipc::serve(
+                    shared,
+                    paint_tx,
+                    ipc::DEFAULT_BIND,
+                    ipc::DEFAULT_PORT,
+                    token,
+                ) {
                     crate::log_error(&format!("control server failed: {e}"));
                 }
             });
@@ -77,6 +92,7 @@ impl BlinkApp {
         Self {
             shared,
             paint_rx,
+            session_token: Some(token),
             ripples: Vec::new(),
             stroke: None,
             drag: None,
@@ -90,7 +106,14 @@ impl BlinkApp {
 
     fn stage_monitor(&self) -> MonitorInfo {
         // The stage is the runtime's one monitor: local logical px, scale 1.
-        MonitorInfo { index: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, scale: 1.0 }
+        MonitorInfo {
+            index: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            scale: 1.0,
+        }
     }
 }
 
@@ -122,7 +145,10 @@ impl eframe::App for BlinkApp {
         while let Ok(ev) = self.paint_rx.try_recv() {
             match ev {
                 Event::Ripple { x, y, .. } => {
-                    self.ripples.push(Ripple { pos: Pos2::new(x as f32, y as f32), age_ms: 0.0 });
+                    self.ripples.push(Ripple {
+                        pos: Pos2::new(x as f32, y as f32),
+                        age_ms: 0.0,
+                    });
                 }
                 Event::OrbState(p) => self.state = p.state,
             }
@@ -178,7 +204,8 @@ impl BlinkApp {
                 continue;
             }
             let c = primitive_color(&inst.primitive);
-            let color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], ((alpha * 255.0) as u8).min(255));
+            let color =
+                Color32::from_rgba_unmultiplied(c[0], c[1], c[2], ((alpha * 255.0) as u8).min(255));
             let sw = inst.primitive.resolve_stroke_width().max(2.0) as f32;
             paint_primitive(&painter, &inst.primitive, color, sw);
         }
@@ -299,7 +326,10 @@ impl BlinkApp {
             }
             // Plain click on the orb → ripple + idle state flourish (§3.1).
             if orb_resp.clicked() {
-                self.ripples.push(Ripple { pos: orb_center, age_ms: 0.0 });
+                self.ripples.push(Ripple {
+                    pos: orb_center,
+                    age_ms: 0.0,
+                });
             }
         }
     }
@@ -328,14 +358,22 @@ impl BlinkApp {
         }
         let mut friction = cfg.orb.friction;
         if ui
-            .add(egui::Slider::new(&mut friction, 0.80..=0.999).step_by(0.001).text("Friction"))
+            .add(
+                egui::Slider::new(&mut friction, 0.80..=0.999)
+                    .step_by(0.001)
+                    .text("Friction"),
+            )
             .changed()
         {
             feel.friction = Some(friction);
         }
         let mut restitution = cfg.orb.restitution;
         if ui
-            .add(egui::Slider::new(&mut restitution, 0.10..=0.95).step_by(0.01).text("Bounciness"))
+            .add(
+                egui::Slider::new(&mut restitution, 0.10..=0.95)
+                    .step_by(0.01)
+                    .text("Bounciness"),
+            )
             .changed()
         {
             feel.restitution = Some(restitution);
@@ -357,13 +395,11 @@ impl BlinkApp {
             .checkbox(&mut self.always_on_top, "Always on top")
             .changed()
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                if self.always_on_top {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                },
-            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.always_on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
         }
 
         ui.add_space(8.0);
@@ -388,6 +424,14 @@ impl BlinkApp {
         ui.separator();
         ui.add_space(6.0);
         ui.small("Agents drive the Orb over 127.0.0.1:7777");
+        ui.small("token-protected (repo issue #5): every request");
+        ui.small("needs Authorization: Bearer <session token>");
+        if let Some(token) = &self.session_token {
+            if ui.button("Copy session token").clicked() {
+                ctx.copy_text(token.expose());
+            }
+            ui.small("copy on click only - never written to disk, never logged");
+        }
         ui.small("orb_move · orb_state · orb_click · annotate");
         ui.small("task_complete · apply_feel · get_config");
         ui.small("see docs/ for the tool schema");
@@ -411,7 +455,12 @@ fn primitive_color(p: &blink_annotate::Annotation) -> [u8; 3] {
     }
 }
 
-fn paint_primitive(painter: &egui::Painter, p: &blink_annotate::Annotation, color: Color32, sw: f32) {
+fn paint_primitive(
+    painter: &egui::Painter,
+    p: &blink_annotate::Annotation,
+    color: Color32,
+    sw: f32,
+) {
     use blink_annotate::Annotation;
     match p {
         Annotation::Circle { x, y, r, .. } => {
@@ -421,15 +470,23 @@ fn paint_primitive(painter: &egui::Painter, p: &blink_annotate::Annotation, colo
                 Stroke::new(sw, color),
             );
         }
-        Annotation::Rect { x, y, w, h, fill, .. } => {
-            let rect = Rect::from_min_size(Pos2::new(*x as f32, *y as f32), Vec2::new(*w as f32, *h as f32));
+        Annotation::Rect {
+            x, y, w, h, fill, ..
+        } => {
+            let rect = Rect::from_min_size(
+                Pos2::new(*x as f32, *y as f32),
+                Vec2::new(*w as f32, *h as f32),
+            );
             if fill.unwrap_or(false) {
                 painter.rect_filled(rect, Rounding::same(2.0), color.gamma_multiply(0.35));
             }
             painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(sw, color));
         }
         Annotation::Highlight { x, y, w, h, .. } => {
-            let rect = Rect::from_min_size(Pos2::new(*x as f32, *y as f32), Vec2::new(*w as f32, *h as f32));
+            let rect = Rect::from_min_size(
+                Pos2::new(*x as f32, *y as f32),
+                Vec2::new(*w as f32, *h as f32),
+            );
             painter.rect_filled(rect, Rounding::same(2.0), color.gamma_multiply(0.4));
             painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(sw, color));
         }
@@ -462,7 +519,9 @@ fn paint_primitive(painter: &egui::Painter, p: &blink_annotate::Annotation, colo
         Annotation::Laser { x, y } => {
             painter.circle_filled(Pos2::new(*x as f32, *y as f32), 6.0, color);
         }
-        Annotation::Text { x, y, text, size, .. } => {
+        Annotation::Text {
+            x, y, text, size, ..
+        } => {
             painter.text(
                 Pos2::new(*x as f32, *y as f32),
                 egui::Align2::LEFT_TOP,
