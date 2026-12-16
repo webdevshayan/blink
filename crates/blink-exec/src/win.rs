@@ -217,7 +217,7 @@ mod ocr_engine {
                     let mut max_y = f32::MIN;
                     for w in 0..words.Size().map_err(|e| e.to_string())? {
                         let word = words.GetAt(w).map_err(|e| e.to_string())?;
-                        let r = word.BindingRect().map_err(|e| e.to_string())?;
+                        let r = word.BoundingRect().map_err(|e| e.to_string())?;
                         min_x = min_x.min(r.X);
                         min_y = min_y.min(r.Y);
                         max_x = max_x.max(r.X + r.Width);
