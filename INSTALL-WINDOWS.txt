@@ -20,3 +20,8 @@ Using it:
   - First run creates %APPDATA%\blink\config.toml (see config.example.toml).
 
 Agents drive the Orb over 127.0.0.1:7777 (JSON tool schema, see docs/).
+Every request needs the per-session token: press "Copy session token" in
+the settings rail and hand it to your agent as
+`Authorization: Bearer <token>` (or `X-Blink-Token: <token>`). The token
+lives in Blink's process memory only - it is never written to disk or
+logged, and a new Blink session means a new token.
