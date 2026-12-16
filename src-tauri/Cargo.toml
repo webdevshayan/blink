@@ -1,9 +1,9 @@
 [package]
 name = "blink"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Blink — agentic computer-use desktop app (BYOK, free OpenRouter models)"
+description = "Blink — voice-driven agentic computer use. Fully local pipeline + BYOK cloud tier, execution ladder (UIA → OCR → VLM → raw), Orb + annotations."
 
 [lib]
 name = "blink_lib"
@@ -23,4 +23,18 @@ image = { workspace = true }
 enigo = "0.2.1"
 device_query = "2"
 xcap = "0.4"
-async-trait = "0.1"
+blink-annotate = { workspace = true }
+blink-overlay = { workspace = true }
+blink-orb = { workspace = true }
+blink-intent = { workspace = true }
+blink-audio = { workspace = true }
+blink-asr = { workspace = true }
+blink-llm = { workspace = true }
+blink-exec = { workspace = true }
+blink-speculator = { workspace = true }
+blink-safety = { workspace = true }
+blink-models = { workspace = true }
+blink-mcp = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"

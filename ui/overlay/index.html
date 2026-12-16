@@ -6,6 +6,7 @@
 <style>
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
   body { font-family: "Segoe UI", system-ui, sans-serif; pointer-events: none; }
+  #canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
   #chip {
     position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
     background: rgba(11, 13, 18, 0.92); border: 1px solid rgba(99, 102, 241, 0.7);
@@ -40,9 +41,51 @@
     display: none; box-shadow: 0 6px 24px rgba(0,0,0,0.5); line-height: 1.4;
   }
   #final.err { background: rgba(239, 68, 68, 0.95); color: #2a0505; }
+
+  /* ---- the Blink Orb (Visual Layer Addendum §1-2) ---- */
+  #orb {
+    position: fixed; width: 56px; height: 56px; display: block;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #818cf8, #4f46e5 60%, #3730a3);
+    box-shadow: 0 6px 22px rgba(79, 70, 229, 0.55), inset 0 -4px 10px rgba(0,0,0,0.25);
+    cursor: grab;
+    will-change: transform;
+    pointer-events: auto;
+  }
+  #orb.dragging { cursor: grabbing; }
+  #orbRing {
+    position: fixed; width: 62px; height: 62px; border-radius: 50%;
+    border: 3px solid rgba(34, 211, 238, 0.9); display: none;
+    pointer-events: none;
+  }
+  #orbState {
+    position: fixed; font-size: 11px; font-weight: 700; color: #e8ecf4;
+    background: rgba(11, 13, 18, 0.9); padding: 2px 9px; border-radius: 999px;
+    transform: translate(-50%, 0); display: none; pointer-events: none;
+    border: 1px solid rgba(99, 102, 241, 0.6);
+  }
+  @keyframes breathe {
+    0%, 100% { box-shadow: 0 6px 22px rgba(79,70,229,.55), 0 0 0 0 rgba(129,140,248,.55); }
+    50% { box-shadow: 0 6px 22px rgba(79,70,229,.55), 0 0 0 14px rgba(129,140,248,0); }
+  }
+  @keyframes spinring {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+  #orb.listening { animation: breathe 1.6s ease-in-out infinite; }
+  #orb.thinking { animation: breathe 1.1s ease-in-out infinite; }
+  #orb.acting { box-shadow: 0 6px 26px rgba(34,211,238,.7), inset 0 -4px 10px rgba(0,0,0,.25); }
+  #orb.blocked { background: radial-gradient(circle at 35% 30%, #fbbf24, #d97706 60%, #92400e); }
+  #orb.error { background: radial-gradient(circle at 35% 30%, #f87171, #dc2626 60%, #991b1b); }
+  #orbRing.thinking { display: block; animation: spinring 1s linear infinite; }
+  #orbRing.acting { display: block; border-color: rgba(34,211,238,.9); }
 </style>
 </head>
 <body>
+  <canvas id="canvas"></canvas>
+  <div id="orb"></div>
+  <div id="orbRing"></div>
+  <div id="orbState"></div>
   <div id="chip"></div>
   <div id="box"></div>
   <div id="boxLabel"></div>

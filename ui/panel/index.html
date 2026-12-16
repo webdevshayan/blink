@@ -12,7 +12,7 @@
       <div class="logo">B</div>
       <div>
         <h1>BLINK</h1>
-        <p class="sub">agentic computer use · BYOK</p>
+        <p class="sub">voice agent · tool-first · local + BYOK</p>
       </div>
     </div>
     <div id="statusDot" class="dot idle" title="idle"></div>
@@ -20,15 +20,22 @@
 
   <nav>
     <button id="tabSession" class="tab active">Session</button>
+    <button id="tabVoice" class="tab">Voice</button>
+    <button id="tabModels" class="tab">Models</button>
     <button id="tabChat" class="tab">Chat</button>
     <button id="tabSettings" class="tab">Settings</button>
   </nav>
 
   <main>
-    <!-- SESSION -->
+    <!-- SESSION: tool-first pipeline + legacy visual autopilot -->
     <section id="viewSession" class="view">
-      <label class="lbl">Goal</label>
-      <textarea id="goal" rows="3" placeholder="e.g. Open the browser, search for Rust 2026 release notes and summarize them"></textarea>
+      <label class="lbl">Goal (type it or say it in Voice)</label>
+      <textarea id="goal" rows="3" placeholder="e.g. open excalidraw.com and draw a smile"></textarea>
+
+      <div class="row">
+        <button id="runBtn" class="primary grow">Run (tool-first pipeline)</button>
+        <button id="runCancelBtn" class="danger" hidden>Stop</button>
+      </div>
 
       <div class="row">
         <div class="col">
@@ -39,9 +46,18 @@
           </select>
         </div>
         <div class="col grow" id="btnCluster">
-          <button id="startBtn" class="primary">Start</button>
+          <button id="startBtn" class="ghost">Visual autopilot (cloud)</button>
           <button id="stopBtn" class="danger" hidden>Stop</button>
           <button id="resumeBtn" class="ghost" hidden>Resume</button>
+        </div>
+      </div>
+
+      <div id="gateBox" class="gate" hidden>
+        <b id="gateAction"></b>
+        <p class="muted">This looks irreversible. Confirm before Blink acts.</p>
+        <div class="row">
+          <button id="gateYes" class="primary">Confirm</button>
+          <button id="gateNo" class="danger">Deny</button>
         </div>
       </div>
 
@@ -58,7 +74,31 @@
       <label class="lbl">Transcript</label>
       <ul id="transcript" class="transcript"></ul>
 
-      <footer>Esc ×2 stops · move your mouse to take over · open-source clone, BYOK via OpenRouter free models</footer>
+      <footer>move your mouse = instant takeover · say “stop” to cancel · every irreversible action needs your confirmation</footer>
+    </section>
+
+    <!-- VOICE -->
+    <section id="viewVoice" class="view" hidden>
+      <label class="lbl">Push to talk</label>
+      <button id="pttBtn" class="ptt">HOLD TO TALK</button>
+      <div class="row" style="margin-top:10px">
+        <label class="chk"><input type="checkbox" id="alwaysOn" /> always listening (VAD)</label>
+        <button id="voiceStopBtn" class="ghost">Mic off</button>
+      </div>
+      <div id="voiceStatus" class="status">mic off</div>
+      <label class="lbl">Live transcript</label>
+      <ul id="asrLog" class="transcript"></ul>
+      <p class="muted">Voice needs an ASR key: Settings → BYOK → ASR (Groq free tier works, or reuse your OpenRouter key). Final transcripts run the pipeline automatically. Say “stop” to cancel.</p>
+    </section>
+
+    <!-- MODELS -->
+    <section id="viewModels" class="view" hidden>
+      <div class="row">
+        <div class="col grow"><b>Local models (Ollama)</b></div>
+        <span id="ollamaStatus" class="muted">checking…</span>
+      </div>
+      <div id="packs" class="packs"></div>
+      <p class="muted">Packs from the spec: Minimal (~600 MB: ASR + Tev router), Standard (~1.2 GB: + planner + grounder), Power (~4 GB: + Dexter + 4B planner). Models download via Ollama; nothing is bundled in the installer.</p>
     </section>
 
     <!-- CHAT -->
@@ -75,25 +115,44 @@
 
     <!-- SETTINGS -->
     <section id="viewSettings" class="view" hidden>
-      <label class="lbl">OpenRouter API key (BYOK — stays on your device)</label>
-      <div class="row">
-        <input id="apiKey" class="grow" type="password" placeholder="sk-or-v1-…" />
-        <button id="saveKeyBtn">Save</button>
+      <label class="lbl">Planner</label>
+      <select id="provider">
+        <option value="cloud">Cloud (BYOK — OpenRouter free models)</option>
+        <option value="local">Local (Ollama)</option>
+      </select>
+      <div id="cloudRow">
+        <label class="lbl">OpenRouter API key (BYOK — stays in your OS key store)</label>
+        <div class="row">
+          <input id="apiKey" class="grow" type="password" placeholder="sk-or-v1-…" />
+          <button id="saveKeyBtn">Save</button>
+        </div>
+        <div class="row">
+          <button id="validateBtn" class="ghost">Validate key</button>
+          <span id="keyInfo" class="muted"></span>
+        </div>
+        <label class="lbl">Cloud model (free vision models)</label>
+        <div class="row">
+          <select id="model" class="grow"><option value="">— refresh models first —</option></select>
+          <button id="refreshModelsBtn">Refresh</button>
+        </div>
+        <div id="modelInfo" class="muted"></div>
       </div>
-      <div class="row">
-        <button id="validateBtn" class="ghost">Validate key</button>
-        <span id="keyInfo" class="muted"></span>
+      <div id="localRow" hidden>
+        <label class="lbl">Ollama base URL</label>
+        <input id="ollamaUrl" placeholder="http://127.0.0.1:11434" />
+        <label class="lbl">Local planner model</label>
+        <input id="localModel" placeholder="qwen3:0.8b" />
       </div>
 
-      <label class="lbl">Model (free vision models via OpenRouter)</label>
+      <label class="lbl">ASR (voice → text)</label>
       <div class="row">
-        <select id="model" class="grow"><option value="">— refresh models first —</option></select>
-        <button id="refreshModelsBtn">Refresh</button>
+        <input id="asrKey" class="grow" type="password" placeholder="ASR key (Groq free tier / OpenAI) — optional if OpenRouter key exists" />
+        <button id="saveAsrBtn">Save</button>
       </div>
-      <div id="modelInfo" class="muted"></div>
 
       <label class="lbl">Custom instructions (optional)</label>
       <textarea id="custom" rows="3" placeholder="e.g. Prefer keyboard shortcuts. Never touch system settings."></textarea>
+      <label class="chk"><input type="checkbox" id="allowDangerous" /> allow dangerous actions after confirmation (default off)</label>
       <button id="saveSettingsBtn">Save settings</button>
       <div id="settingsMsg" class="muted"></div>
     </section>

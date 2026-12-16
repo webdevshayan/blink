@@ -1,4 +1,7 @@
+mod pipeline;
 mod screen_impl;
+mod settings;
+mod voice;
 
 use agent_core::agent::{run_with_openrouter, AgentConfig, RunHandle, RunHooks, StepEvent};
 use agent_core::openrouter::{ChatClient, OpenRouter};
@@ -12,6 +15,8 @@ pub struct AppShared {
     pub session: Mutex<Option<RunHandle>>,
     pub last_frame: Mutex<Option<String>>,
     pub scale: Mutex<f64>,
+    /// orb rect in physical px (published by the overlay for hover hit-testing)
+    pub orb_rect: Mutex<(i32, i32, i32)>,
 }
 
 impl Default for AppShared {
@@ -20,6 +25,7 @@ impl Default for AppShared {
             session: Mutex::new(None),
             last_frame: Mutex::new(None),
             scale: Mutex::new(1.0),
+            orb_rect: Mutex::new((0, 0, 0)),
         }
     }
 }
@@ -80,6 +86,8 @@ fn ensure_overlay(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------- visual autopilot (agent-core cloud loop) ----------------
+
 #[tauri::command]
 async fn start_agent(
     app: AppHandle,
@@ -99,7 +107,6 @@ async fn start_agent(
     if goal.trim().is_empty() {
         return Err("Type a goal first.".into());
     }
-    // stop any previous session (drop the lock before awaiting)
     {
         let guard = state.session.lock().unwrap();
         if let Some(prev) = guard.as_ref() {
@@ -157,7 +164,6 @@ async fn start_agent(
         let screen_actor = screen_impl::ScreenActor::spawn(frame_cache.clone());
         let screen: Arc<dyn ScreenSource> = Arc::new(screen_actor);
         let sink: Arc<dyn agent_core::screen::ActionSink> = Arc::new(screen_impl::SinkActor::spawn());
-        // mirror frames into app state for chat-with-screen
         let app_mirror = app_for_runner.clone();
         let mirror_cache = frame_cache.clone();
         tauri::async_runtime::spawn(async move {
@@ -219,6 +225,180 @@ async fn pause_agent(state: SharedState<'_>) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---------------- tool-first pipeline (master spec) ----------------
+
+#[tauri::command]
+async fn pipeline_run(app: AppHandle, goal: String) -> Result<String, String> {
+    pipeline::run_goal(app, goal).await
+}
+
+#[tauri::command]
+async fn pipeline_cancel(app: AppHandle) -> Result<(), String> {
+    app.state::<pipeline::PipelineState>().cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+async fn gate_resolve(app: AppHandle, gate_id: u64, approve: bool) -> Result<(), String> {
+    app.state::<pipeline::PipelineState>()
+        .gate_resolutions
+        .lock()
+        .unwrap()
+        .insert(gate_id, approve);
+    Ok(())
+}
+
+// ---------------- voice lane ----------------
+
+#[tauri::command]
+async fn voice_start(app: AppHandle, always_on: bool) -> Result<(), String> {
+    let s = app.state::<voice::VoiceState>();
+    s.always_on.store(always_on, Ordering::SeqCst);
+    voice::start_voice(app)
+}
+
+#[tauri::command]
+async fn voice_stop(app: AppHandle) -> Result<(), String> {
+    voice::stop_voice(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn ptt_press(app: AppHandle) -> Result<(), String> {
+    let s = app.state::<voice::VoiceState>();
+    s.ptt_ring.lock().unwrap().drain();
+    s.ptt_armed.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+async fn ptt_release(app: AppHandle) -> Result<(), String> {
+    voice::ptt_release(&app);
+    Ok(())
+}
+
+// ---------------- settings + BYOK + models ----------------
+
+#[tauri::command]
+async fn settings_get() -> Result<serde_json::Value, String> {
+    let s = settings::Settings::load();
+    serde_json::to_value(s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn settings_set(settings: serde_json::Value) -> Result<(), String> {
+    let mut s = settings::Settings::load();
+    let patch: settings::Settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
+    s = patch;
+    s.save()
+}
+
+#[tauri::command]
+async fn byok_set(slot: String, key: String) -> Result<(), String> {
+    let slot = parse_slot(&slot)?;
+    blink_models::save_key(slot, key.trim()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn byok_clear(slot: String) -> Result<(), String> {
+    blink_models::delete_key(parse_slot(&slot)?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn byok_status() -> Result<serde_json::Value, String> {
+    let has = |slot| blink_models::load_key(slot).map(|v| v.is_some()).unwrap_or(false);
+    Ok(json!({
+        "openrouter": has(blink_models::KeySlot::OpenRouter),
+        "openai": has(blink_models::KeySlot::OpenAi),
+        "anthropic": has(blink_models::KeySlot::Anthropic),
+        "gemini": has(blink_models::KeySlot::Gemini),
+        "asr": has(blink_models::KeySlot::Asr),
+    }))
+}
+
+fn parse_slot(slot: &str) -> Result<blink_models::KeySlot, String> {
+    match slot {
+        "openrouter" => Ok(blink_models::KeySlot::OpenRouter),
+        "openai" => Ok(blink_models::KeySlot::OpenAi),
+        "anthropic" => Ok(blink_models::KeySlot::Anthropic),
+        "gemini" => Ok(blink_models::KeySlot::Gemini),
+        "asr" => Ok(blink_models::KeySlot::Asr),
+        other => Err(format!("unknown key slot {other}")),
+    }
+}
+
+#[tauri::command]
+async fn models_list() -> Result<serde_json::Value, String> {
+    let manifest = blink_models::Manifest::default_manifest();
+    let ollama = blink_models::ollama_models(&settings::Settings::load().ollama_base_url)
+        .await
+        .unwrap_or_default();
+    let local_names: Vec<String> = ollama.iter().map(|m| m.name.clone()).collect();
+    Ok(json!({
+        "packs": [
+            {"name": "minimal", "size_mb": 600, "models": manifest.pack_models(blink_models::Pack::Minimal).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
+            {"name": "standard", "size_mb": 1200, "models": manifest.pack_models(blink_models::Pack::Standard).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
+            {"name": "power", "size_mb": 4000, "models": manifest.pack_models(blink_models::Pack::Power).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
+        ],
+        "ollama": {
+            "available": !ollama.is_empty(),
+            "models": local_names,
+        }
+    }))
+}
+
+/// Pull a model into local Ollama (`ollama pull <id>`); streams progress.
+#[tauri::command]
+async fn model_pull(app: AppHandle, id: String) -> Result<(), String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new("ollama")
+        .args(["pull", &id])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run `ollama pull {id}`: {e} — install Ollama first (ollama.com)"))?;
+    if let Some(out) = child.stdout.take() {
+        let app2 = app.clone();
+        let reader = tokio::io::BufReader::new(out);
+        let mut lines = reader.lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = app2.emit("blink://event", json!({"kind": "model-pull", "model": id, "label": line.trim().to_string()}));
+        }
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("ollama pull {id} failed"));
+    }
+    Ok(())
+}
+
+// ---------------- orb ----------------
+
+/// Overlay publishes the orb's physical-px rect so the watcher can toggle
+/// click-through when the cursor hovers it (the Orb is the only
+/// hit-testable element on the overlay, §6).
+#[tauri::command]
+async fn orb_rect(state: SharedState<'_>, x: i32, y: i32, size: i32) -> Result<(), String> {
+    *state.orb_rect.lock().unwrap() = (x, y, size);
+    Ok(())
+}
+
+/// Overlay drag/throw finished → persist the orb's resting position.
+#[tauri::command]
+async fn orb_settle(app: AppHandle, x: f64, y: f64, resting: bool) -> Result<(), String> {
+    let mut s = settings::Settings::load();
+    s.orb_x = x;
+    s.orb_y = y;
+    let _ = s.save();
+    let _ = app.emit(
+        "blink://event",
+        json!({"kind": "orb", "state": if resting { "idle" } else { "acting" }, "x": x, "y": y}),
+    );
+    Ok(())
+}
+
+// ---------------- chat (screen-aware, cloud) ----------------
 
 #[tauri::command]
 async fn openrouter_validate(key: String) -> Result<serde_json::Value, String> {
@@ -292,6 +472,8 @@ async fn chat_send(
 pub fn run() {
     tauri::Builder::default()
         .manage(AppShared::default())
+        .manage(pipeline::PipelineState::default())
+        .manage(voice::VoiceState::default())
         .invoke_handler(tauri::generate_handler![
             start_agent,
             stop_agent,
@@ -300,18 +482,59 @@ pub fn run() {
             steer_agent,
             chat_send,
             openrouter_validate,
-            openrouter_models
+            openrouter_models,
+            pipeline_run,
+            pipeline_cancel,
+            gate_resolve,
+            voice_start,
+            voice_stop,
+            ptt_press,
+            ptt_release,
+            settings_get,
+            settings_set,
+            byok_set,
+            byok_clear,
+            byok_status,
+            models_list,
+            model_pull,
+            orb_rect,
+            orb_settle
         ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
                 .title("Blink")
-                .inner_size(430.0, 760.0)
-                .min_inner_size(360.0, 560.0)
+                .inner_size(430.0, 780.0)
+                .min_inner_size(360.0, 580.0)
                 .resizable(true)
                 .always_on_top(true)
                 .build()?;
+            let _ = ensure_overlay(app.handle());
+            pipeline::spawn_interrupt_watcher(app.handle().clone());
+            spawn_orb_hover_watcher(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running Blink");
+}
+
+/// Orb hover watcher (§6.5): the overlay is click-through everywhere except
+/// over the Orb itself — the cursor is polled and click-through is toggled.
+fn spawn_orb_hover_watcher(app: AppHandle) {
+    let mut was_hover = false;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let Some(window) = app.get_webview_window("overlay") else { continue };
+        let rect = *app.state::<AppShared>().orb_rect.lock().unwrap();
+        let (ox, oy, osz) = rect;
+        let cursor = screen_impl::current_cursor();
+        let hover = osz > 0
+            && cursor.0 >= ox
+            && cursor.0 <= ox + osz
+            && cursor.1 >= oy
+            && cursor.1 <= oy + osz;
+        if hover != was_hover {
+            was_hover = hover;
+            let _ = window.set_ignore_cursor_events(!hover);
+        }
+    }
 }
