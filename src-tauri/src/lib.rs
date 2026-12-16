@@ -1,7 +1,9 @@
 mod pipeline;
 mod screen_impl;
 mod settings;
+mod visual;
 mod voice;
+mod win32_glue;
 
 use agent_core::agent::{run_with_openrouter, AgentConfig, RunHandle, RunHooks, StepEvent};
 use agent_core::openrouter::{ChatClient, OpenRouter};
@@ -9,7 +11,8 @@ use agent_core::screen::ScreenSource;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use blink_orb::state::OrbState;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
 pub struct AppShared {
     pub session: Mutex<Option<RunHandle>>,
@@ -17,6 +20,9 @@ pub struct AppShared {
     pub scale: Mutex<f64>,
     /// orb rect in physical px (published by the overlay for hover hit-testing)
     pub orb_rect: Mutex<(i32, i32, i32)>,
+    /// hit-test override for the visual lanes that are not the Orb itself:
+    /// Right-Alt user drawing + the Orb settings menu (spec §4.1, §2.4)
+    pub hittest_override: std::sync::atomic::AtomicBool,
 }
 
 impl Default for AppShared {
@@ -26,6 +32,7 @@ impl Default for AppShared {
             last_frame: Mutex::new(None),
             scale: Mutex::new(1.0),
             orb_rect: Mutex::new((0, 0, 0)),
+            hittest_override: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -138,12 +145,20 @@ async fn start_agent(
 
     let scale = msc;
     let exp3 = expected.clone();
+    let app_orb = app.clone();
     let hooks = RunHooks {
         on_event: Arc::new(move |e: StepEvent| {
             if e.kind == "action" {
                 if let (Some(x), Some(y)) = (e.x, e.y) {
                     *exp3.lock().unwrap() = (x, y);
+                    // The Orb is the agent's body: move + ripple on every
+                    // action, visual-only and off the critical path (§3.1).
+                    visual::agent_act_at(&app_orb, x as f64, y as f64);
                 }
+            } else if e.kind == "start" {
+                visual::agent_set_state(&app_orb, OrbState::Listening, "agent-start");
+            } else if e.kind == "screen" {
+                visual::agent_set_state(&app_orb, OrbState::Thinking, "screen-scan");
             }
             emit_event(&app2, &e, scale);
         }),
@@ -158,8 +173,19 @@ async fn start_agent(
         custom_instructions,
     };
 
+    // One visual task scope per agent session (§4.5: its annotations die
+    // with it, on success or failure).
+    let task_id = format!(
+        "task-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+
     let app_end = app.clone();
     let app_for_runner = app.clone();
+    let task_for_session = task_id.clone();
     tauri::async_runtime::spawn(async move {
         let screen_actor = screen_impl::ScreenActor::spawn(frame_cache.clone());
         let screen: Arc<dyn ScreenSource> = Arc::new(screen_actor);
@@ -177,10 +203,14 @@ async fn start_agent(
             }
         });
         let res = run_with_openrouter(cfg, screen, sink, handle2, hooks).await;
+        let errored = res.is_err();
         let label = match &res {
             Ok(s) => s.clone(),
             Err(e) => format!("error: {e}"),
         };
+        // Visual settle: task annotations die, Orb goes idle (or flashes red
+        // on error and auto-recovers, §3.2).
+        visual::agent_session_end(&app_end, &task_for_session, errored);
         let _ = app_end.emit(
             "blink://event",
             json!({"kind": "session-end", "step": 0, "label": label, "x": null, "y": null, "scale": scale}),
@@ -391,10 +421,27 @@ async fn orb_settle(app: AppHandle, x: f64, y: f64, resting: bool) -> Result<(),
     s.orb_x = x;
     s.orb_y = y;
     let _ = s.save();
+    // Keep the visual runtime's [orb] config.toml in sync (§2.6).
+    visual::note_orb_settle(&app, x, y, resting);
     let _ = app.emit(
         "blink://event",
         json!({"kind": "orb", "state": if resting { "idle" } else { "acting" }, "x": x, "y": y}),
     );
+    Ok(())
+}
+
+/// Hit-test override for the non-Orb visual lanes: while the user draws
+/// (Right-Alt held) or the Orb settings menu is open, the overlay window must
+/// accept pointer events even though the cursor is not over the Orb (§4.1).
+#[tauri::command]
+async fn overlay_hittest(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let state = app.state::<AppShared>();
+    state
+        .hittest_override
+        .store(enabled, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.set_ignore_cursor_events(!enabled);
+    }
     Ok(())
 }
 
@@ -475,6 +522,23 @@ pub fn run() {
         .manage(pipeline::PipelineState::default())
         .manage(voice::VoiceState::default())
         .invoke_handler(tauri::generate_handler![
+            visual::annotate,
+            visual::orb_move,
+            visual::orb_state,
+            visual::orb_click,
+            visual::orb_park,
+            visual::orb_grabbed,
+            visual::orb_released,
+            visual::orb_moved_to,
+            visual::annotations_clear,
+            visual::task_complete,
+            visual::get_config,
+            visual::overlay_ready,
+            visual::orb_apply_feel,
+            visual::orb_set_window_collision,
+            visual::orb_reset_position,
+            visual::annotate_user,
+            visual::annotations_clear_user,
             start_agent,
             stop_agent,
             resume_agent,
@@ -498,7 +562,8 @@ pub fn run() {
             models_list,
             model_pull,
             orb_rect,
-            orb_settle
+            orb_settle,
+            overlay_hittest
         ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
@@ -509,22 +574,39 @@ pub fn run() {
                 .always_on_top(true)
                 .build()?;
             let _ = ensure_overlay(app.handle());
+            // Visual layer runtime + Win32 hardening (§6.5, §6.6): the
+            // overlay never steals focus; fullscreen apps hide the Orb.
+            visual::init(app);
+            if let Some(w) = app.get_webview_window("overlay") {
+                win32_glue::harden_window(&w);
+            }
+            if let Some(w) = app.get_webview_window("panel") {
+                win32_glue::harden_window(&w);
+            }
+            win32_glue::start_fullscreen_watcher(app.handle().clone());
             pipeline::spawn_interrupt_watcher(app.handle().clone());
             spawn_orb_hover_watcher(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Blink");
+        .build(tauri::generate_context!())
+        .expect("error while building Blink")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                // Persist the Orb's last resting position (§2.6).
+                visual::on_exit(app);
+            }
+        });
 }
 
 /// Orb hover watcher (§6.5): the overlay is click-through everywhere except
 /// over the Orb itself — the cursor is polled and click-through is toggled.
 fn spawn_orb_hover_watcher(app: AppHandle) {
-    let mut was_hover = false;
+    let mut was_enabled = false;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(80));
         let Some(window) = app.get_webview_window("overlay") else { continue };
-        let rect = *app.state::<AppShared>().orb_rect.lock().unwrap();
+        let shared = app.state::<AppShared>();
+        let rect = *shared.orb_rect.lock().unwrap();
         let (ox, oy, osz) = rect;
         let cursor = screen_impl::current_cursor();
         let hover = osz > 0
@@ -532,9 +614,10 @@ fn spawn_orb_hover_watcher(app: AppHandle) {
             && cursor.0 <= ox + osz
             && cursor.1 >= oy
             && cursor.1 <= oy + osz;
-        if hover != was_hover {
-            was_hover = hover;
-            let _ = window.set_ignore_cursor_events(!hover);
+        let enabled = hover || shared.hittest_override.load(Ordering::SeqCst);
+        if enabled != was_enabled {
+            was_enabled = enabled;
+            let _ = window.set_ignore_cursor_events(!enabled);
         }
     }
 }

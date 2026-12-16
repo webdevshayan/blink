@@ -67,6 +67,8 @@ orb.addEventListener("pointerdown", (e) => {
   samples.length = 0;
   orb.classList.add("dragging");
   orb.setPointerCapture(e.pointerId);
+  // The user's grab cancels any in-flight agent move (§3.3).
+  invoke("orb_grabbed").catch(() => {});
 });
 orb.addEventListener("pointermove", (e) => {
   if (!dragging) return;
@@ -78,6 +80,7 @@ orb.addEventListener("pointermove", (e) => {
 orb.addEventListener("pointerup", (e) => {
   dragging = false;
   orb.classList.remove("dragging");
+  invoke("orb_released").catch(() => {});
   // throw velocity from the ~100 ms window (§2.1)
   const now = performance.now();
   const old = samples.find((s) => now - s.t <= PHYS.sample_window_ms) || samples[0];
@@ -104,6 +107,19 @@ function physicsTick(now) {
     if (x > maxX) { x = maxX; vel.x = -Math.abs(vel.x) * PHYS.restitution; }
     if (y < 0) { y = 0; vel.y = Math.abs(vel.y) * PHYS.restitution; }
     if (y > maxY) { y = maxY; vel.y = -Math.abs(vel.y) * PHYS.restitution; }
+    // obstacles: visible top-level window edges in Phase-2 mode (§2.4)
+    const pad = PHYS.size / 2;
+    for (const r of OBSTACLES) {
+      if (x > r.minX - pad && x < r.maxX + pad && y > r.minY - pad && y < r.maxY + pad) {
+        const penL = x - (r.minX - pad), penR = (r.maxX + pad) - x;
+        const penT = y - (r.minY - pad), penB = (r.maxY + pad) - y;
+        const m = Math.min(penL, penR, penT, penB);
+        if (m === penL) { x = r.minX - pad; vel.x = Math.abs(vel.x) * PHYS.restitution; }
+        else if (m === penR) { x = r.maxX + pad; vel.x = -Math.abs(vel.x) * PHYS.restitution; }
+        else if (m === penT) { y = r.minY - pad; vel.y = Math.abs(vel.y) * PHYS.restitution; }
+        else { y = r.maxY + pad; vel.y = -Math.abs(vel.y) * PHYS.restitution; }
+      }
+    }
     const decay = Math.pow(PHYS.friction, dt * 60);
     vel.x *= decay;
     vel.y *= decay;
@@ -298,7 +314,7 @@ listen("blink://event", (ev) => {
       if (p.x != null) ripples.push({ x: p.x / scale, y: p.y / scale, born: performance.now() });
       break;
     case "annotate":
-      annotations.push({ primitive: p.annotation, born: performance.now(), duration: p.annotation.duration_ms || 4000 });
+      annotations.push({ primitive: p.annotation, born: performance.now(), duration: p.duration_ms !== undefined ? p.duration_ms : (p.annotation.duration_ms || 4000) });
       break;
     case "pipeline-step":
       chip.innerHTML = "<b>Blink</b> · [" + p.tier + "] " + p.label;
@@ -395,3 +411,165 @@ listen("blink://event", (ev) => {
     setOrb(orbPos.x, orbPos.y);
   }
 })();
+
+
+// ---------------- visual-layer command surface (b1 port, §3-§6) ----------------
+// Complements the pipeline-driven events above with the agent tool surface:
+// orb:yield cancel mirror, live feel knobs, tool-path clears, Phase-2
+// obstacles, fullscreen suspension, the Right-Alt user draw lane and the Orb
+// settings menu.
+
+// The user's grab cancels any in-flight agent move within 50 ms (§3.3).
+listen("orb:yield", () => { tween = null; });
+
+// Live feel knobs from the settings surface / config.toml [orb] (§2.6).
+listen("orb:config", (ev) => {
+  const o = (ev.payload && ev.payload.orb) || {};
+  if (o.size_px) { PHYS.size = o.size_px; orb.style.width = PHYS.size + "px"; orb.style.height = PHYS.size + "px"; publishRect(); }
+  if (o.friction) PHYS.friction = o.friction;
+  if (o.restitution) PHYS.restitution = o.restitution;
+  if (o.throw_threshold) PHYS.throw_threshold = o.throw_threshold;
+  if (o.rest_threshold) PHYS.rest_threshold = o.rest_threshold;
+  if (o.velocity_sample_window_ms) PHYS.sample_window_ms = o.velocity_sample_window_ms;
+});
+
+// Tool-path clears: task clears kill agent shapes, user clears kill only the
+// user's persistent marks (duration 0 = user-drawn, §4.1).
+listen("annotation:clear", (ev) => {
+  const t = (ev && ev.payload) || {};
+  if (t.user_only) {
+    annotations = annotations.filter((a) => a.duration !== 0);
+  } else if (t.task_id === null || t.task_id === undefined) {
+    annotations = [];
+  } else {
+    annotations = annotations.filter((a) => a.duration === 0);
+  }
+  drawCanvas(performance.now());
+});
+
+// Phase-2 advanced mode: visible window edges as obstacles (§2.4).
+let OBSTACLES = [];
+listen("orb:obstacles", (ev) => {
+  if (ev.payload && ev.payload.monitor === 0) {
+    OBSTACLES = (ev.payload.rects || []).map((r) => ({ minX: r[0], minY: r[1], maxX: r[2], maxY: r[3] }));
+  }
+});
+
+// Fullscreen apps hide the Orb and wipe transient marks (§6.6).
+listen("overlay:fullscreen", (ev) => {
+  const active = ev.payload && ev.payload.active;
+  if (active) {
+    orb.style.display = "none";
+    orbRing.style.display = "none";
+    orbState.style.display = "none";
+    annotations = annotations.filter((a) => a.duration === 0);
+    drawCanvas(performance.now());
+  } else {
+    orb.style.display = "block";
+    orbRing.style.display = "block";
+  }
+});
+
+// ---- user draw lane (§4.1): hold Right-Alt, draw, release submits ----
+let drawing = false;
+let stroke = [];
+window.addEventListener("keydown", (e) => {
+  if (e.code === "AltRight" && !e.repeat) {
+    e.preventDefault();
+    drawing = true;
+    canvas.style.pointerEvents = "auto";
+    invoke("overlay_hittest", { enabled: true }).catch(() => {});
+  } else if (e.ctrlKey && e.shiftKey && e.code === "Backspace") {
+    e.preventDefault();
+    invoke("annotations_clear_user").catch(() => {});
+  } else if (e.key === "Escape" && stroke.length) {
+    stroke = [];
+    drawCanvas(performance.now());
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.code === "AltRight" && !stroke.length) {
+    drawing = false;
+    canvas.style.pointerEvents = "none";
+    invoke("overlay_hittest", { enabled: false }).catch(() => {});
+  }
+});
+canvas.addEventListener("pointerdown", (e) => {
+  if (!drawing) return;
+  stroke = [[e.clientX, e.clientY]];
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!drawing || !stroke.length) return;
+  const last = stroke[stroke.length - 1];
+  if (Math.abs(e.clientX - last[0]) < 3 && Math.abs(e.clientY - last[1]) < 3) return;
+  stroke.push([e.clientX, e.clientY]);
+  drawCanvas(performance.now());
+  ctx.globalAlpha = 0.9;
+  ctx.strokeStyle = "#f97316";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(stroke[0][0], stroke[0][1]);
+  for (const pt of stroke.slice(1)) ctx.lineTo(pt[0], pt[1]);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+});
+function endStroke(e) {
+  if (!drawing || !stroke.length) return;
+  const pts = stroke.slice();
+  stroke = [];
+  drawing = false;
+  canvas.style.pointerEvents = "none";
+  invoke("overlay_hittest", { enabled: false }).catch(() => {});
+  if (pts.length >= 2) {
+    invoke("annotate_user", { primitive: { kind: "freehand", points: pts }, monitor: 0 }).catch(() => {});
+  }
+  drawCanvas(performance.now());
+}
+canvas.addEventListener("pointerup", endStroke);
+canvas.addEventListener("pointercancel", endStroke);
+
+// ---- Orb settings surface (Phase 4c, §2.4 + §2.6): right-click the Orb ----
+let windowCollision = false;
+invoke("get_config").then((cfg) => {
+  if (cfg && cfg.orb) windowCollision = !!cfg.orb.window_collision;
+}).catch(() => {});
+let menuEl = null;
+function closeOrbMenu() {
+  if (menuEl) { menuEl.remove(); menuEl = null; invoke("overlay_hittest", { enabled: false }).catch(() => {}); }
+}
+function openOrbMenu(x, y) {
+  closeOrbMenu();
+  invoke("overlay_hittest", { enabled: true }).catch(() => {});
+  menuEl = document.createElement("div");
+  menuEl.className = "orb-menu";
+  menuEl.style.left = Math.max(4, Math.min(x, window.innerWidth - 186)) + "px";
+  menuEl.style.top = Math.max(4, Math.min(y, window.innerHeight - 120)) + "px";
+  menuEl.setAttribute("role", "menu");
+  const b1 = document.createElement("button");
+  b1.type = "button"; b1.className = "orb-menu__item"; b1.setAttribute("role", "menuitem");
+  b1.textContent = "Window collision: " + (windowCollision ? "on" : "off");
+  b1.addEventListener("click", () => {
+    closeOrbMenu();
+    invoke("orb_set_window_collision", { enabled: !windowCollision }).catch(() => {});
+  });
+  const b2 = document.createElement("button");
+  b2.type = "button"; b2.className = "orb-menu__item"; b2.setAttribute("role", "menuitem");
+  b2.textContent = "Reset position";
+  b2.addEventListener("click", () => { closeOrbMenu(); invoke("orb_reset_position").catch(() => {}); });
+  const hint = document.createElement("div");
+  hint.className = "orb-menu__hint";
+  hint.textContent = "right-click the orb to reopen";
+  menuEl.appendChild(b1); menuEl.appendChild(b2); menuEl.appendChild(hint);
+  document.body.appendChild(menuEl);
+}
+orb.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  openOrbMenu(e.clientX, e.clientY);
+});
+window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeOrbMenu(); });
+window.addEventListener("pointerdown", (e) => {
+  if (!menuEl) return;
+  const el = e.target;
+  if (el && el.closest && el.closest(".orb-menu")) return;
+  closeOrbMenu();
+}, true);

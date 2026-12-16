@@ -38,3 +38,8 @@ blink-mcp = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
+windows = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }

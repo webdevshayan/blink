@@ -1,0 +1,16 @@
+# Blink visual-layer configuration (spec §2.6).
+# Copy to %APPDATA%/com.webdevshayan.blink/config.toml (the app config dir)
+# to tune the "feel". Every value below is the spec default.
+
+[orb]
+x = 1240                  # resting position, virtual-desktop physical px (can be negative)
+y = 780
+monitor = "primary"       # home monitor
+size_px = 56
+friction = 0.92           # velocity multiplier per 60fps frame while thrown
+restitution = 0.55        # bounce energy kept at screen edges
+throw_threshold = 120     # px/s — below this a release is a drop, not a throw
+rest_threshold = 8        # px/s — below this the orb stops cleanly
+velocity_sample_window_ms = 100
+window_collision = false  # Phase 2 advanced mode: bounce off visible window edges
+annotation_duration_ms = 4000
