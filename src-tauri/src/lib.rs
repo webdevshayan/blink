@@ -562,7 +562,7 @@ pub fn run() {
                 .build()
             {
                 boot::log(&format!("setup: panel window FAILED: {e}"));
-                return Err(e);
+                return Err(Box::new(e));
             }
             boot::log("setup: panel window ok");
             let overlay = ensure_overlay(app.handle());
