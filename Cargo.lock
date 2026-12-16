@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "blink"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "agent-core",
  "async-trait",
@@ -228,12 +228,13 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "windows-sys 0.59.0",
  "xcap",
 ]
 
 [[package]]
 name = "blink-annotate"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -242,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "blink-asr"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -256,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "blink-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -265,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "blink-exec"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "blink-annotate",
@@ -283,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "blink-intent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -291,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "blink-llm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "blink-annotate",
@@ -305,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "blink-local"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blink-models",
  "reqwest 0.12.28",
@@ -318,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "blink-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -327,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "blink-models"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "keyring",
  "reqwest 0.12.28",
@@ -340,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "blink-orb"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blink-annotate",
  "blink-overlay",
@@ -352,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "blink-overlay"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blink-annotate",
  "serde",
@@ -362,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "blink-safety"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "blink-llm",
@@ -375,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "blink-speculator"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blink-exec",
  "blink-intent",
@@ -5284,6 +5285,15 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

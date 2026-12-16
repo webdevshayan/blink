@@ -1,6 +1,6 @@
 [package]
 name = "blink"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Blink — voice-driven agentic computer use. Fully local pipeline + BYOK cloud tier, execution ladder (UIA → OCR → VLM → raw), Orb + annotations."
@@ -41,3 +41,4 @@ blink-local = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

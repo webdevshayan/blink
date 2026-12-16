@@ -1,3 +1,4 @@
+mod boot;
 mod offline;
 mod pipeline;
 mod screen_impl;
@@ -503,7 +504,9 @@ async fn chat_send(
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    boot::init();
+    boot::log("run: building tauri app");
+    let app = match tauri::Builder::default()
         .manage(AppShared::default())
         .manage(pipeline::PipelineState::default())
         .manage(voice::VoiceState::default())
@@ -541,29 +544,67 @@ pub fn run() {
         ])
         .setup(|app| {
             // resolve the bundled offline engine once: env → resource dir → PATH
+            boot::log("setup: resolving offline engine");
             let resource = app.path().resolve("bin", tauri::path::BaseDirectory::Resource).ok();
             let engine = offline::OfflineState::resolve_engine(resource);
+            boot::log(&format!(
+                "setup: engine {}",
+                engine.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "NOT FOUND".into())
+            ));
             *app.state::<offline::OfflineState>().engine.lock().unwrap() = engine;
-            WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
+            boot::log("setup: creating panel window");
+            if let Err(e) = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
                 .title("Blink")
                 .inner_size(430.0, 780.0)
                 .min_inner_size(360.0, 580.0)
                 .resizable(true)
                 .always_on_top(true)
-                .build()?;
-            let _ = ensure_overlay(app.handle());
+                .build()
+            {
+                boot::log(&format!("setup: panel window FAILED: {e}"));
+                return Err(e);
+            }
+            boot::log("setup: panel window ok");
+            let overlay = ensure_overlay(app.handle());
+            if let Err(e) = &overlay {
+                boot::log(&format!("setup: overlay skipped: {e}"));
+            } else {
+                boot::log("setup: overlay ok");
+            }
             pipeline::spawn_interrupt_watcher(app.handle().clone());
-            spawn_orb_hover_watcher(app.handle().clone());
+            // MUST be a background thread — a blocking loop here never
+            // returns, the event loop never starts, and the app shows
+            // nothing (the v0.3.0-and-below silent-launch bug).
+            let orb_app = app.handle().clone();
+            std::thread::Builder::new()
+                .name("orb-hover-watcher".into())
+                .spawn(move || spawn_orb_hover_watcher(orb_app))?;
+            boot::log("setup: complete");
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while running Blink")
-        .run(|app_handle, event| {
-            // fleet servers must never outlive the app
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                offline::kill_all(app_handle);
-            }
-        });
+    {
+        Ok(app) => app,
+        Err(e) => {
+            // fatal startup failure (missing WebView2, bad install, …) —
+            // surface it natively instead of dying silently
+            let msg = format!(
+                "Blink failed to start: {e}\n\nIf this repeats, reinstall Blink (the installer repairs WebView2) and check the log:\n{}",
+                boot::log_path().display()
+            );
+            boot::log(&format!("run: FATAL: {e}"));
+            boot::alert("Blink failed to start", &msg);
+            return;
+        }
+    };
+    boot::log("run: event loop starting");
+    app.run(|app_handle, event| {
+        // fleet servers must never outlive the app
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            offline::kill_all(app_handle);
+        }
+    });
+    boot::log("run: event loop ended");
 }
 
 /// Orb hover watcher (§6.5): the overlay is click-through everywhere except
