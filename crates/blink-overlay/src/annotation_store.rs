@@ -130,6 +130,14 @@ impl AnnotationStore {
         before - self.items.len()
     }
 
+    /// User-initiated clear (§4.1 user lane): remove only user-drawn shapes;
+    /// agent annotations keep fading on their own clocks.
+    pub fn clear_user(&mut self) -> usize {
+        let before = self.items.len();
+        self.items.retain(|it| !it.user_drawn);
+        before - self.items.len()
+    }
+
     pub fn clear_all(&mut self) -> usize {
         let n = self.items.len();
         self.items.clear();
@@ -182,6 +190,18 @@ mod tests {
         assert_eq!(store.len(), 2);
         store.tick(1_100.0);
         assert_eq!(store.len(), 0, "both lasers gone");
+    }
+
+    #[test]
+    fn user_clear_removes_only_user_shapes() {
+        let mut store = AnnotationStore::new();
+        store.apply(circle(Some(4_000)), false, None).unwrap();
+        store.apply(circle(None), true, None).unwrap();
+        store.apply(circle(None), true, None).unwrap();
+        assert_eq!(store.len(), 3);
+        assert_eq!(store.clear_user(), 2);
+        assert_eq!(store.len(), 1, "agent shape survives the user clear");
+        assert_eq!(store.clear_user(), 0, "idempotent when nothing is user-drawn");
     }
 
     #[test]

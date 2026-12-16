@@ -9,6 +9,7 @@
 //!   toggling, fullscreen and display-change hooks (§6)
 
 pub mod annotation_store;
+pub mod events;
 pub mod orb_physics;
 
 #[cfg(windows)]
