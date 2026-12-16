@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { startLoop as startCanvasLoop } from "./physics";
 import type {
@@ -23,13 +24,18 @@ interface Item {
  *
  * - DPR-aware: canvas.width = physical px, ctx scaled by devicePixelRatio (§4.2)
  * - 60 fps redraw only while something animates (fades, laser); static otherwise
- * - never interactive: the container stays `pointer-events: none` (§4)
+ * - never interactive by default: the container stays `pointer-events: none` (§4)
+ * - Phase 4c user lane: hold Right-Alt to draw a freehand mark (pointer-events
+ *   flip to auto only while held); Ctrl+Shift+Backspace clears user marks
  */
 export default function AnnotationCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const items = useRef<Item[]>([]);
   const stopLoop = useRef<(() => void) | null>(null);
   const lastFrame = useRef<number>(0);
+  const [drawing, setDrawing] = useState(false);
+  const stroke = useRef<[number, number][]>([]);
+  const monitor = Number(new URLSearchParams(window.location.search).get("monitor") ?? "0") || 0;
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -127,6 +133,18 @@ export default function AnnotationCanvas() {
       }
       ctx.globalAlpha = 1;
     }
+
+    // Live user-stroke preview (Phase 4c draw lane).
+    if (stroke.current.length >= 2) {
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = "#f97316";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(stroke.current[0][0], stroke.current[0][1]);
+      for (const p of stroke.current.slice(1)) ctx.lineTo(p[0], p[1]);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
   }, []);
 
   const ensureLoop = useCallback(() => {
@@ -178,8 +196,13 @@ export default function AnnotationCanvas() {
     unlisteners.push(
       listen<AnnotationClear>("annotation:clear", (e) => {
         const task = e.payload.task_id;
-        if (task === null) items.current = [];
-        else items.current = items.current.filter((it) => !it.userDrawn); // agent task shapes die with the task
+        if (task === null && e.payload.user_only) {
+          items.current = items.current.filter((it) => !it.userDrawn); // hotkey lane: user shapes only
+        } else if (task === null) {
+          items.current = [];
+        } else {
+          items.current = items.current.filter((it) => !it.userDrawn); // agent task shapes die with the task
+        }
         draw();
       }),
     );
@@ -218,7 +241,80 @@ export default function AnnotationCanvas() {
     };
   }, [draw, ensureLoop]);
 
-  return <canvas ref={canvasRef} className="annotation-canvas" />;
+  // ---- Phase 4c user draw lane (Right-Alt hold) ----------------------------
+  const onStrokeStart = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!drawing) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      stroke.current = [[e.clientX, e.clientY]];
+      draw();
+    },
+    [drawing, draw],
+  );
+
+  const onStrokeMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!drawing || stroke.current.length === 0) return;
+      const last = stroke.current[stroke.current.length - 1];
+      if (Math.abs(e.clientX - last[0]) < 3 && Math.abs(e.clientY - last[1]) < 3) return;
+      stroke.current.push([e.clientX, e.clientY]);
+      draw();
+    },
+    [drawing, draw],
+  );
+
+  const onStrokeEnd = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!drawing || stroke.current.length === 0) return;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const pts = stroke.current;
+      stroke.current = [];
+      setDrawing(false);
+      if (pts.length >= 2) {
+        void invoke("annotate_user", { primitive: { kind: "freehand", points: pts }, monitor });
+      }
+      draw();
+    },
+    [drawing, draw, monitor],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "AltRight" && !e.repeat) {
+        e.preventDefault();
+        setDrawing(true);
+      } else if (e.ctrlKey && e.shiftKey && e.code === "Backspace") {
+        e.preventDefault();
+        void invoke("annotations_clear_user").catch(() => {});
+      } else if (e.key === "Escape" && stroke.current.length > 0) {
+        stroke.current = [];
+        draw();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "AltRight" && stroke.current.length === 0) setDrawing(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [draw]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={`annotation-canvas${drawing ? " annotation-canvas--drawing" : ""}`}
+      style={{ pointerEvents: drawing ? "auto" : "none" }}
+      onPointerDown={onStrokeStart}
+      onPointerMove={onStrokeMove}
+      onPointerUp={onStrokeEnd}
+      onPointerCancel={onStrokeEnd}
+    />
+  );
 }
 
 function alphaFor(it: Item): number {

@@ -111,6 +111,66 @@ impl OrbConfig {
     }
 }
 
+/// Runtime-tunable feel knobs (settings surface, Phase 4c). Every provided
+/// value is clamped into its validated range before it touches the config,
+/// so a live change can never leave the Orb in a state `validate()` rejects.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrbFeelOverride {
+    pub size_px: Option<f64>,
+    pub friction: Option<f64>,
+    pub restitution: Option<f64>,
+    pub throw_threshold: Option<f64>,
+    pub rest_threshold: Option<f64>,
+    pub window_collision: Option<bool>,
+}
+
+impl Default for OrbFeelOverride {
+    fn default() -> Self {
+        Self {
+            size_px: None,
+            friction: None,
+            restitution: None,
+            throw_threshold: None,
+            rest_threshold: None,
+            window_collision: None,
+        }
+    }
+}
+
+impl OrbFeelOverride {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Clamp every provided knob into the range `OrbConfig::validate`
+    /// accepts, then apply. Fields left as `None` keep their current value.
+    pub fn apply_to(&self, orb: &mut OrbConfig) {
+        if let Some(v) = self.size_px {
+            orb.size_px = v.clamp(24.0, 200.0);
+        }
+        if let Some(v) = self.friction {
+            orb.friction = v.clamp(0.5, 0.999);
+        }
+        if let Some(v) = self.restitution {
+            orb.restitution = v.clamp(0.0, 0.949);
+        }
+        if let Some(v) = self.throw_threshold {
+            orb.throw_threshold = v.clamp(40.0, 2_000.0);
+        }
+        if let Some(v) = self.rest_threshold {
+            orb.rest_threshold = v.clamp(1.0, 1_999.0);
+        }
+        // Invariant: rest_threshold must stay strictly below throw_threshold.
+        if orb.rest_threshold >= orb.throw_threshold {
+            orb.rest_threshold = orb.throw_threshold / 2.0;
+        }
+        if let Some(v) = self.window_collision {
+            orb.window_collision = v;
+        }
+    }
+}
+
 impl BlinkConfig {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path)?;
@@ -201,6 +261,46 @@ window_collision = false
         cfg.orb = OrbConfig::default();
         cfg.orb.rest_threshold = 500.0; // >= throw threshold
         assert!(cfg.orb.validate().is_err());
+    }
+
+    #[test]
+    fn override_clamps_every_feel_knob() {
+        let mut cfg = OrbConfig::default();
+        let over = OrbFeelOverride {
+            size_px: Some(1_000.0),      // -> 200
+            friction: Some(0.1),         // -> 0.5
+            restitution: Some(5.0),      // -> 0.949
+            throw_threshold: Some(0.0),  // -> 40
+            rest_threshold: Some(99_999.0), // -> clamped, then kept < throw
+            window_collision: Some(true),
+        };
+        over.apply_to(&mut cfg);
+        assert_eq!(cfg.size_px, 200.0);
+        assert_eq!(cfg.friction, 0.5);
+        assert_eq!(cfg.restitution, 0.949);
+        assert_eq!(cfg.throw_threshold, 40.0);
+        assert!(cfg.rest_threshold < cfg.throw_threshold);
+        assert!(cfg.window_collision);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn empty_override_is_an_identity() {
+        let mut cfg = OrbConfig::default();
+        let before = cfg.clone();
+        OrbFeelOverride::default().apply_to(&mut cfg);
+        assert_eq!(cfg, before);
+        assert!(OrbFeelOverride::default().is_empty());
+    }
+
+    #[test]
+    fn override_rebalances_the_threshold_pair() {
+        // A user raising rest_threshold above throw_threshold must keep the
+        // physics invariant (rest < throw), not get rejected at the gate.
+        let mut cfg = OrbConfig::default();
+        OrbFeelOverride { rest_threshold: Some(2_000.0), ..Default::default() }.apply_to(&mut cfg);
+        assert!(cfg.rest_threshold < cfg.throw_threshold);
+        cfg.validate().unwrap();
     }
 
     #[test]

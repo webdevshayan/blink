@@ -22,13 +22,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Position, Size, WebviewUrl, WebviewWindow};
 use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, POINT, RECT};
+// SetWinEventHook + HWINEVENTHOOK live behind Win32_UI_Accessibility in windows 0.58.
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetMessageW, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
-    SetWinEventHook, TranslateMessage, GWL_EXSTYLE, HWINEVENTHOOK, MSG, WINEVENT_OUTOFCONTEXT,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    DispatchMessageW, EnumWindows, GetMessageW, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    IsIconic, IsWindowVisible, SetWindowLongPtrW, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
+    GWL_EXSTYLE, MSG, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 pub struct OverlayManager;
@@ -87,8 +88,10 @@ impl OverlayManager {
         .inner_size(size.width as f64 / sf, size.height as f64 / sf)
         .build()?;
         // Exact physical placement (logical rounding drifts on mixed-DPI, §6.4).
-        let _ = win.set_physical_position(tauri::PhysicalPosition::new(pos.x, pos.y));
-        let _ = win.set_physical_size(tauri::PhysicalSize::new(size.width, size.height));
+        let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(pos.x, pos.y)));
+        let _ = win.set_size(Size::Physical(tauri::PhysicalSize::new(
+            size.width, size.height,
+        )));
         // Start fully click-through; the hitbox poller flips it per cursor.
         let _ = win.set_ignore_cursor_events(true);
         apply_noactivate(&win);
@@ -135,7 +138,7 @@ impl OverlayManager {
                 for label in OverlayManager::labels(&handle) {
                     let Some(win) = handle.get_webview_window(&label) else { continue };
                     let enabled = match hitboxes.get(&label) {
-                        Some(&[min_x, min_y, max_x, max_y]) if dragging => true,
+                        Some(&[_min_x, _min_y, _max_x, _max_y]) if dragging => true,
                         Some(&[min_x, min_y, max_x, max_y]) => {
                             let local = cursor_to_local(&win, cursor);
                             local.0 >= min_x
@@ -281,8 +284,8 @@ unsafe extern "system" fn foreground_hook(
     for (i, _) in monitors.iter().enumerate() {
         let active = fullscreen_on == Some(i);
         let _ = app.emit(
-            blink_orb::events::EV_OVERLAY_FULLSCREEN,
-            blink_orb::events::OverlayFullscreen { monitor: i, active },
+            crate::events::EV_OVERLAY_FULLSCREEN,
+            crate::events::OverlayFullscreen { monitor: i, active },
         );
     }
 }

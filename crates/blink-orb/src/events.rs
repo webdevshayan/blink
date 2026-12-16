@@ -16,10 +16,10 @@ pub const EV_ORB_STATE: &str = "orb:state";
 pub const EV_ORB_YIELD: &str = "orb:yield";
 pub const EV_ORB_RIPPLE: &str = "orb:ripple";
 pub const EV_ORB_OBSTACLES: &str = "orb:obstacles";
+pub const EV_ORB_CONFIG: &str = "orb:config";
 pub const EV_ANNOTATION_EMIT: &str = "annotation:emit";
 pub const EV_ANNOTATION_CLEAR: &str = "annotation:clear";
 pub const EV_ANNOTATION_PAUSE: &str = "annotation:pause";
-pub const EV_OVERLAY_FULLSCREEN: &str = "overlay:fullscreen";
 
 /// An overlay window should mount the Orb here. Coordinates are monitor-local
 /// logical px (the runtime converts virtual-desktop physical px per §6.4).
@@ -94,6 +94,10 @@ pub struct AnnotationEmit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnnotationClear {
     pub task_id: Option<String>,
+    /// `true` = wipe only user-drawn shapes (hotkey lane); otherwise this is
+    /// an agent/task clear. Serde default keeps old payloads valid.
+    #[serde(default)]
+    pub user_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,13 +105,8 @@ pub struct AnnotationPause {
     pub paused: bool,
 }
 
-/// Fullscreen app entered/left on a monitor (§6.6): hide the Orb, pause
-/// annotations for that monitor.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OverlayFullscreen {
-    pub monitor: usize,
-    pub active: bool,
-}
+/// Fullscreen event moved to `blink-overlay::events` (overlay-domain state;
+/// a `blink-orb -> blink-overlay -> blink-orb` edge would be a cycle).
 
 #[cfg(test)]
 mod tests {
@@ -127,7 +126,6 @@ mod tests {
             EV_ANNOTATION_EMIT,
             EV_ANNOTATION_CLEAR,
             EV_ANNOTATION_PAUSE,
-            EV_OVERLAY_FULLSCREEN,
         ] {
             assert!(
                 name.chars().all(|c| c.is_ascii_lowercase()
@@ -157,4 +155,11 @@ mod tests {
         let back: AnnotationEmit = serde_json::from_value(v).unwrap();
         assert_eq!(back, payload);
     }
+}
+
+/// The live config surface changed (settings toggle / feel override, Phase 4c).
+/// Carries the full `[orb]` block so every overlay re-reads its physics params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrbConfigChanged {
+    pub orb: crate::config::OrbConfig,
 }

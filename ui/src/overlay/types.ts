@@ -95,6 +95,8 @@ export interface AnnotationEmit {
 
 export interface AnnotationClear {
   task_id: string | null;
+  /** true = wipe only user-drawn shapes (Phase 4c hotkey lane) */
+  user_only?: boolean;
 }
 
 export interface AnnotationPause {
@@ -142,4 +144,35 @@ export interface OverlayFullscreen {
 export interface Obstacles {
   monitor: number;
   rects: [number, number, number, number][];
+}
+
+// ---- Phase 4c settings surface --------------------------------------------
+
+/** Live-tunable orb feel knobs (mirror of blink_orb::config::OrbFeelOverride). */
+export interface OrbFeelOverride {
+  size_px?: number;
+  friction?: number;
+  restitution?: number;
+  throw_threshold?: number;
+  rest_threshold?: number;
+  window_collision?: boolean;
+}
+
+/** The full [orb] block as shipped by the `orb:config` event. */
+export interface OrbConfigShape {
+  x: number;
+  y: number;
+  monitor: string;
+  size_px: number;
+  friction: number;
+  restitution: number;
+  throw_threshold: number;
+  rest_threshold: number;
+  velocity_sample_window_ms: number;
+  window_collision: boolean;
+  annotation_duration_ms: number;
+}
+
+export interface OrbConfigChanged {
+  orb: OrbConfigShape;
 }
