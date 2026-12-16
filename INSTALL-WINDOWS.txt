@@ -3,15 +3,20 @@ Blink (Windows) — quickstart
   1. Expand-Archive blink-<version>-x86_64-windows.zip
   2. cd into the folder and run .\Blink.exe
 
-That is the whole install: Blink.exe is a native Windows app with zero
-runtime dependencies — no WebView2, no runtime packs, no admin rights.
+That is the whole install: Blink.exe opens a real desktop window (the Orb
+stage + settings rail) — a native GPU-rendered app with zero runtime
+dependencies: no WebView2, no web packs, no console window, no admin rights.
 
 Requirements:
   - Windows 10/11 x86-64
   - A microphone if you use the voice lane
 
-First run creates %APPDATA%\blink\config.toml (see config.example.toml).
-The Orb: right-click it for the settings panel (size, window-collision
-mode, reset position). Hold Right-Alt to draw on screen; Ctrl+Shift+
-Backspace clears your marks; drag the Orb anywhere and throw it.
+Using it:
+  - Drag the Orb and throw it — real momentum, friction, edge bounces.
+  - Right-click is not needed: the settings rail lives on the right side of
+    the window (size, friction, bounciness, fade, draw mode, always-on-top).
+  - Draw mode (or hold Alt) paints freehand marks; "Clear my marks" wipes
+    them; agent annotations fade on their own.
+  - First run creates %APPDATA%\blink\config.toml (see config.example.toml).
+
 Agents drive the Orb over 127.0.0.1:7777 (JSON tool schema, see docs/).

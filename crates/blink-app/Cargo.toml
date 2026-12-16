@@ -4,23 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Blink desktop shell — native Win32 runtime wiring the Orb + annotation overlay (no WebView, no Tauri, no GPU stack)"
+description = "Blink desktop app — native egui window with the Orb stage, annotation canvas, live settings and the loopback agent server (no webview, no console)"
 
 [dependencies]
-# The runtime core, control server and rasterizer are platform-agnostic and
-# build + test everywhere; only the Win32 shell is gated behind cfg(windows).
+# The runtime core and control server are platform-agnostic and build + test
+# everywhere; the egui shell renders a real window (glow backend, no webview).
 blink-annotate = { workspace = true }
 blink-orb = { workspace = true }
 blink-overlay = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_UI_Accessibility",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
+eframe = { version = "0.29", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "x11",
 ] }

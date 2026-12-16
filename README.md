@@ -17,19 +17,18 @@ blink/
 │   ├── blink-annotate/    # annotation schema: 9 primitives, validation, tool-call serde
 │   ├── blink-orb/         # state machine, ownership/yield, event contracts, config.toml
 │   ├── blink-overlay/     # orb physics, annotation lifecycle store (pure)
-│   └── blink-app/         # native Win32 shell: layered windows, control server, hooks
+│   └── blink-app/         # egui desktop app: Orb stage, settings rail, control server
 ├── (ui/ kept for reference — the native shell replaced the webview layer)
 ├── ui/
 │   └── src/overlay/       # React: Orb.tsx, AnnotationCanvas.tsx, physics.ts (rAF loop)
 └── docs/                  # master-prompt addendum + acceptance criteria mapping
 ```
 
-**One layered window per monitor** (pure Win32: transparent + always-on-top +
-`WS_EX_NOACTIVATE` + `UpdateLayeredWindow`) hosts both the Orb and the
-annotation canvas, painted by a built-in premultiplied-BGRA software
-rasterizer — no WebView2, no Tauri, no GPU stack, nothing to install. The
-window is OS-level click-through; a poller re-enables hit-testing only over
-the Orb (and while the user drags or holds Right-Alt).
+**One real desktop window** (egui/eframe, GPU-rendered — no WebView2, no
+Tauri, no console subsystem) hosts the Orb stage and the annotation canvas
+side by side with the live settings rail. The Orb drags and throws with the
+pure-crate physics; agents drive the same Orb over the loopback control
+server.
 
 ## Build (Windows)
 

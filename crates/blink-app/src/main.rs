@@ -1,14 +1,11 @@
-//! Blink entrypoint. The native desktop shell targets Windows (layered
-//! windows, WS_EX_NOACTIVATE, SetWinEventHook, EnumWindows, a global
-//! keyboard hook); on other platforms the pure crates (blink-annotate,
-//! blink-orb, blink-overlay) still build and test.
+//! Blink entrypoint. A real desktop app: one GPU-rendered window, no
+//! console subsystem on Windows (windows_subsystem = "windows"), errors
+//! logged to %APPDATA%\blink\blink.log instead of stdout.
 
-#[cfg(windows)]
-fn main() {
-    blink_app::run();
-}
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
 fn main() {
-    eprintln!("Blink's native desktop shell builds on Windows. Core logic: cargo test --workspace");
+    if let Err(e) = blink_app::run() {
+        blink_app::log_error(&format!("eframe exited with an error: {e}"));
+    }
 }

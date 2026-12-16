@@ -123,6 +123,8 @@ pub struct OrbFeelOverride {
     pub throw_threshold: Option<f64>,
     pub rest_threshold: Option<f64>,
     pub window_collision: Option<bool>,
+    /// Default fade for agent annotations (§4.1), ms; 1_000..=60_000.
+    pub annotation_duration_ms: Option<u64>,
 }
 
 impl Default for OrbFeelOverride {
@@ -134,6 +136,7 @@ impl Default for OrbFeelOverride {
             throw_threshold: None,
             rest_threshold: None,
             window_collision: None,
+            annotation_duration_ms: None,
         }
     }
 }
@@ -167,6 +170,9 @@ impl OrbFeelOverride {
         }
         if let Some(v) = self.window_collision {
             orb.window_collision = v;
+        }
+        if let Some(v) = self.annotation_duration_ms {
+            orb.annotation_duration_ms = v.clamp(1_000, blink_annotate::MAX_DURATION_MS);
         }
     }
 }
@@ -267,6 +273,7 @@ window_collision = false
     fn override_clamps_every_feel_knob() {
         let mut cfg = OrbConfig::default();
         let over = OrbFeelOverride {
+            annotation_duration_ms: None,
             size_px: Some(1_000.0),      // -> 200
             friction: Some(0.1),         // -> 0.5
             restitution: Some(5.0),      // -> 0.949
