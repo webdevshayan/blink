@@ -1,0 +1,12 @@
+Blink (Windows) — quickstart
+
+  1. Expand-Archive blink-<version>-x86_64-windows.zip
+  2. cd into the folder and run .\Blink.exe
+
+Requirements:
+  - Windows 10/11 x86-64
+  - Microsoft Edge WebView2 Runtime (preinstalled on Windows 11; on Windows 10
+    install it from https://developer.microsoft.com/microsoft-edge/webview2 )
+  - A microphone if you use the voice lane
+
+First run creates config.toml next to the exe (see config.example.toml).
