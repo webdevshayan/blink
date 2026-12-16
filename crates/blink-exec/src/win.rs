@@ -75,19 +75,35 @@ fn start_command(arg: &str) -> ExecResult<()> {
 // ---------------- UIA (COM) ----------------
 
 mod uia {
-    use windows::core::BSTR;
+    use std::mem::ManuallyDrop;
+    use windows::core::{BSTR, ComInterface};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, PropertyConditionFlags,
-        PropertyConditionFlags_IgnoreCase, TreeScope_Descendants, UIA_InvokePattern, UIA_NamePropertyId,
-        UIA_ScrollPattern, UIA_TogglePattern, UIA_ValuePattern, UIA_InvokePatternId, UIA_ScrollPatternId,
-        UIA_TogglePatternId, UIA_ValuePatternId, ScrollAmount,
+        PropertyConditionFlags_IgnoreCase, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
+        ScrollAmount_SmallIncrement, TreeScope_Descendants, UIA_InvokePatternId, UIA_NamePropertyId,
+        UIA_ScrollPatternId, UIA_TogglePatternId, UIA_ValuePatternId, IUIAutomationInvokePattern,
+        IUIAutomationScrollPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     };
-    use windows::Win32::Foundation::HWND;
 
     pub struct UiaSession {
         auto: IUIAutomation,
+    }
+
+    /// A VT_BSTR VARIANT. Ownership note: VARIANT is not Copy-safe to drop
+    /// here (ManuallyDrop BSTR) — each call leaks one small BSTR, acceptable
+    /// for per-action frequency.
+    fn bstr_variant(name: &str) -> VARIANT {
+        let mut v = VARIANT::default();
+        v.Anonymous.Anonymous = VARIANT_0_0 {
+            vt: VT_BSTR,
+            wReserved1: 0,
+            wReserved2: 0,
+            wReserved3: 0,
+            Anonymous: VARIANT_0_0_0 { bstrVal: ManuallyDrop::new(BSTR::from(name)) },
+        };
+        v
     }
 
     impl UiaSession {
@@ -100,26 +116,28 @@ mod uia {
             }
         }
 
+        /// Case-insensitive name search over the whole UIA tree.
         fn find_by_name(&self, name: &str) -> Result<IUIAutomationElement, String> {
             unsafe {
-                let bstr = BSTR::from(name);
-                let variant = VARIANT::from(&bstr);
                 let cond = self
                     .auto
-                    .CreatePropertyCondition(UIA_NamePropertyId as i32, &variant)
+                    .CreatePropertyConditionEx(
+                        UIA_NamePropertyId,
+                        bstr_variant(name),
+                        PropertyConditionFlags_IgnoreCase,
+                    )
                     .map_err(|e| format!("condition: {e}"))?;
                 let root = self.auto.GetRootElement().map_err(|e| format!("root: {e}"))?;
-                root.FindFirst(TreeScope_Descendants as u32, &cond)
-                    .map_err(|e| format!("find: {e}"))?
-                    .ok_or_else(|| format!("element “{name}” not found"))
+                root.FindFirst(TreeScope_Descendants, &cond)
+                    .map_err(|_| format!("element \u{201c}{name}\u{201d} not found"))
             }
         }
 
         pub fn invoke(&self, name: &str) -> Result<(), String> {
             unsafe {
                 let el = self.find_by_name(name)?;
-                let unk = el.GetCurrentPattern(UIA_InvokePatternId as i32).map_err(|e| e.to_string())?;
-                let pattern: UIA_InvokePattern = unk.cast().map_err(|_| "no invoke pattern".to_string())?;
+                let unk = el.GetCurrentPattern(UIA_InvokePatternId).map_err(|e| e.to_string())?;
+                let pattern: IUIAutomationInvokePattern = unk.cast().map_err(|_| "no invoke pattern".to_string())?;
                 pattern.Invoke().map_err(|e| e.to_string())
             }
         }
@@ -127,8 +145,8 @@ mod uia {
         pub fn toggle(&self, name: &str) -> Result<(), String> {
             unsafe {
                 let el = self.find_by_name(name)?;
-                let unk = el.GetCurrentPattern(UIA_TogglePatternId as i32).map_err(|e| e.to_string())?;
-                let pattern: UIA_TogglePattern = unk.cast().map_err(|_| "no toggle pattern".to_string())?;
+                let unk = el.GetCurrentPattern(UIA_TogglePatternId).map_err(|e| e.to_string())?;
+                let pattern: IUIAutomationTogglePattern = unk.cast().map_err(|_| "no toggle pattern".to_string())?;
                 pattern.Toggle().map_err(|e| e.to_string())
             }
         }
@@ -136,25 +154,28 @@ mod uia {
         pub fn set_value(&self, name: &str, value: &str) -> Result<(), String> {
             unsafe {
                 let el = self.find_by_name(name)?;
-                let unk = el.GetCurrentPattern(UIA_ValuePatternId as i32).map_err(|e| e.to_string())?;
-                let pattern: UIA_ValuePattern = unk.cast().map_err(|_| "no value pattern".to_string())?;
+                let unk = el.GetCurrentPattern(UIA_ValuePatternId).map_err(|e| e.to_string())?;
+                let pattern: IUIAutomationValuePattern = unk.cast().map_err(|_| "no value pattern".to_string())?;
                 pattern.SetValue(&BSTR::from(value)).map_err(|e| e.to_string())
             }
         }
 
         pub fn scroll(&self, name: &str, direction: &str, amount: i32) -> Result<(), String> {
-            use windows::Win32::UI::Accessibility::ScrollAmount;
             unsafe {
-                let el = if name.is_empty() { self.auto.GetFocusedElement().map_err(|e| e.to_string())? } else { self.find_by_name(name)? };
-                let unk = el.GetCurrentPattern(UIA_ScrollPatternId as i32).map_err(|e| e.to_string())?;
-                let pattern: UIA_ScrollPattern = unk.cast().map_err(|_| "no scroll pattern".to_string())?;
-                let step = if direction.eq_ignore_ascii_case("up") {
-                    ScrollAmount::ScrollAmount_SmallDecrement
+                let el = if name.is_empty() {
+                    self.auto.GetFocusedElement().map_err(|e| e.to_string())?
                 } else {
-                    ScrollAmount::ScrollAmount_SmallIncrement
+                    self.find_by_name(name)?
+                };
+                let unk = el.GetCurrentPattern(UIA_ScrollPatternId).map_err(|e| e.to_string())?;
+                let pattern: IUIAutomationScrollPattern = unk.cast().map_err(|_| "no scroll pattern".to_string())?;
+                let step = if direction.eq_ignore_ascii_case("up") {
+                    ScrollAmount_SmallDecrement
+                } else {
+                    ScrollAmount_SmallIncrement
                 };
                 for _ in 0..amount.max(1) {
-                    pattern.Scroll(ScrollAmount::ScrollAmount_NoAmount, step).map_err(|e| e.to_string())?;
+                    pattern.Scroll(ScrollAmount_NoAmount, step).map_err(|e| e.to_string())?;
                 }
                 Ok(())
             }
@@ -293,13 +314,13 @@ impl AutomationBackend for WinBackend {
     }
 
     fn raw_scroll(&self, direction: &str, amount: i32) -> ExecResult<()> {
-        use enigo::{Axis, Direction, Enigo, Mouse, Settings};
+        use enigo::{Axis, Enigo, Mouse, Settings};
         let mut en = Enigo::new(&Settings::default()).map_err(|e| ExecError::Input(e.to_string()))?;
-        let dist = (amount.max(1) * 120) as i32;
+        let clicks = amount.max(1);
         if direction.eq_ignore_ascii_case("up") {
-            en.scroll(dist, Axis::VerticalY).map_err(|e| ExecError::Input(e.to_string()))?;
+            en.scroll(-clicks, Axis::Vertical).map_err(|e| ExecError::Input(e.to_string()))?;
         } else {
-            en.scroll(-dist, Axis::VerticalY).map_err(|e| ExecError::Input(e.to_string()))?;
+            en.scroll(clicks, Axis::Vertical).map_err(|e| ExecError::Input(e.to_string()))?;
         }
         Ok(())
     }
