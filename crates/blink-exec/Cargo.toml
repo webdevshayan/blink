@@ -34,6 +34,7 @@ windows = { version = "0.52", features = [
     "Security_Cryptography",
     "Storage_Streams",
     "Foundation",
+    "Foundation_Collections",
 ] }
 
 [dev-dependencies]
