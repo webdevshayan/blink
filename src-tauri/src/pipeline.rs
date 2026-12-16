@@ -43,11 +43,21 @@ fn emit(app: &AppHandle, payload: serde_json::Value) {
     let _ = app.emit("blink://event", payload);
 }
 
-/// Build the planner per settings (cloud BYOK or local Ollama).
-fn build_planner(settings: &Settings) -> Result<Box<dyn Planner>, String> {
+/// Build the planner per settings: cloud BYOK, local Ollama, or the
+/// built-in offline fleet (tools expert, falling back to the decision
+/// model when only it is downloaded).
+async fn build_planner(app: &AppHandle, settings: &Settings) -> Result<Box<dyn Planner>, String> {
     match settings.provider.as_str() {
         "local" => Ok(Box::new(blink_llm::OllamaPlanner::new(&settings.local_model)
             .with_base_url(&settings.ollama_base_url))),
+        "offline" => {
+            let url = match crate::offline::ensure_role(app, blink_local::FleetRole::Tools).await {
+                Ok(url) => url,
+                // tools model missing but decision downloaded → still plan
+                Err(_) => crate::offline::ensure_role(app, blink_local::FleetRole::Decision).await?,
+            };
+            Ok(Box::new(blink_llm::CloudPlanner::compatible(url, "", "local")))
+        }
         _ => {
             let key = blink_models::load_key(blink_models::KeySlot::OpenRouter)
                 .map_err(|e| e.to_string())?
@@ -57,6 +67,23 @@ fn build_planner(settings: &Settings) -> Result<Box<dyn Planner>, String> {
             }
             Ok(Box::new(blink_llm::CloudPlanner::openrouter(key, &settings.cloud_model)))
         }
+    }
+}
+
+/// The VLM grounding planner for the ladder's vision tier. Offline mode
+/// points it at the fleet's vision server (if the model is missing the
+/// first VLM call fails and the ladder advances to the OCR tier).
+async fn build_grounder(app: &AppHandle, settings: &Settings) -> Result<Box<dyn Planner>, String> {
+    match settings.provider.as_str() {
+        "offline" => {
+            let _ = crate::offline::ensure_role(app, blink_local::FleetRole::Vision).await;
+            Ok(Box::new(blink_llm::CloudPlanner::compatible(
+                blink_local::base_url_for(blink_local::FleetRole::Vision),
+                "",
+                "local",
+            )))
+        }
+        _ => build_planner(app, settings).await,
     }
 }
 
@@ -117,7 +144,7 @@ pub async fn run_goal(app: AppHandle, goal: String) -> Result<String, String> {
 
 async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let planner = build_planner(settings)?;
+    let planner = build_planner(app, settings).await?;
     let (mw, mh, _mx, _my, scale) = crate::primary_monitor();
 
     // capture the screen for the planner
@@ -151,8 +178,8 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
     let plan = planner.plan(&ctx).await.map_err(|e| format!("planner: {e}"))?;
     emit(app, json!({"kind": "orb", "state": "acting", "x": null, "y": null}));
 
-    // The Windows backend, wired to the same planner for VLM grounding.
-    let ground_planner = build_planner(settings)?;
+    // The Windows backend, wired to the vision planner for VLM grounding.
+    let ground_planner = build_grounder(app, settings).await?;
     let screen_for_ground = screen_b64.clone();
     let (gw, gh) = (mw, mh);
     let backend = Arc::new(blink_exec::win::WinBackend::new(Box::new(move |desc: &str, b64: &str| {

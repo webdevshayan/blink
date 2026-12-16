@@ -4,7 +4,7 @@
 
 Speak or type a goal; Blink sees your screen, plans tool calls, and operates your PC — opening apps, clicking accessible controls, launching URLs, annotating what it's about to do — while you watch live and stay in control: move your mouse and it yields instantly.
 
-- **Local-first by design.** Tiny models run via Ollama (`qwen3:0.8b` planner, `tev1:0.8b` judge, vision grounders); nothing leaves your machine. Model packs (Minimal ~600 MB / Standard ~1.2 GB / Power ~4 GB) download on first run via the built-in model manager — the installer bundles no weights.
+- **Local-first by design — including a fully offline mode.** Three ways to run, your pick in Settings → Planner: **Offline** (new in v0.3.0): Blink downloads a curated fleet of open-source, sub-1B Apache-2.0 GGUF specialists once (~1.0 GB core trio) and serves them with the bundled llama.cpp engine on 127.0.0.1 — after that, zero internet, zero keys, zero cloud: a **decision model** (Qwen3-0.6B), a **tool-calling expert** (Qwen2.5-0.5B), a **vision grounder** (SmolVLM-500M, 256M fast variant available), a **safety judge** (SmolLM2-360M) and a single-task **code expert** (Qwen2.5-Coder-0.5B). No Ollama needed — the engine ships inside the installer. **Ollama tier**: point Blink at a running Ollama (`qwen3:0.8b` planner, `tev1:0.8b` judge). **BYOK cloud tier**: paste an OpenRouter key (free vision models work great). Keys live in the **OS key store** (Windows Credential Manager), never on disk, never in the frontend.
 - **BYOK cloud tier.** Or plug in an OpenRouter key (free vision models work great) — keys live in the **OS key store** (Windows Credential Manager), never on disk, never in the frontend.
 - **Tool-first, pixel-last.** The execution ladder tries, in order: UIA patterns (no mouse movement) → OCR-grounded clicks → VLM grounding → raw coordinates — verifying the screen actually changed after every step and advancing a tier when it didn't. That is why Blink is fast *and* reliable on the apps you actually use.
 
@@ -53,6 +53,7 @@ crates/
   blink-speculator   # pre-warm / commit / rollback, undo receipts
   blink-safety       # heuristic + Tev judge, confirmation gates, interrupt expiry
   blink-models       # manifest, packs, resumable SHA-256 downloads, Ollama detection, keyring
+  blink-local        # offline fleet: sub-1B specialist GGUFs, model store, bundled llama-server manager, fixed 127.0.0.1 ports
   blink-mcp          # MCP stdio client (initialize / tools/list / tools/call)
   blink-orb          # orb state machine, ownership, config
   blink-annotate     # annotation wire schema (circle, rect, arrow, line, highlight, text, freehand, laser, clear)
@@ -66,7 +67,8 @@ ui/overlay           # the Orb (drag/throw physics) + annotation canvas + status
 ## Getting started (Windows 10/11 x64)
 
 1. Download `Blink_0.2.0_x64-setup.exe` from **Releases** and install (WebView2 auto-installs if missing).
-2. Pick your brain in **Settings**:
+2. Pick your brain in **Settings → Planner**:
+   - *Offline* (recommended for privacy): Models tab → **Offline fleet** → download the core trio (~1.0 GB, SHA-256 verified) → pick "Offline" in Settings → Run. Nothing leaves your machine from then on.
    - *Cloud*: paste a free OpenRouter key → **Refresh models** → pick one → Save. (Keys go to Windows Credential Manager.)
    - *Local*: install [Ollama](https://ollama.com), then pull models from the **Models** tab (Minimal pack first).
 3. **Session** → type a goal → **Run**. Or **Voice** → hold the PTT button / enable always-listening → just say it.
@@ -82,11 +84,11 @@ cargo tauri build                 # NSIS installer
 
 Coding standards: Rust 2021, `thiserror` for errors, no `unwrap()` in library code, all model calls through `blink-llm`, all OS automation through `blink-exec`.
 
-## Status — v0.2.0
+## Status — v0.3.0
 
-Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, voice lane (cpal + VAD + cloud ASR), safety gates, speculative pre-warm, Orb + annotation overlay, model manager, MCP client, BYOK + keyring.
+Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, voice lane (cpal + VAD + cloud ASR), safety gates, speculative pre-warm, Orb + annotation overlay, model manager, MCP client, BYOK + keyring — and now the **offline fleet**: bundled llama.cpp engine, app-managed sub-1B specialist downloads (resumable + SHA-256 verified), role-routed planners (tools → decision fallback, vision grounding), offline chat, one-click latency self-test, fixed loopback ports, engines stopped on app exit. The engine + fleet flow is live-tested end-to-end (spawn → health → chat 158 ms → correct `open_app` tool call).
 
-Roadmap: local whisper ASR pack · window-edge collision mode for the Orb · Excalidraw/browser MCP servers wired end-to-end · 50-task benchmark suite · macOS/Linux ports.
+Roadmap: offline whisper ASR pack (voice without a key) · GPU layer auto-detect (`BLINK_FLEET_NGL`) presets · window-edge collision mode for the Orb · Excalidraw/browser MCP servers wired end-to-end · 50-task benchmark suite · macOS/Linux ports.
 
 ## License
 

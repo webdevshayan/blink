@@ -28,5 +28,5 @@ jobs:
         run: cargo test -p agent-core --test unit
       - name: Check + test the pure pipeline crates
         run: |
-          cargo check -p blink-intent -p blink-audio -p blink-asr -p blink-llm -p blink-speculator -p blink-safety -p blink-models -p blink-mcp -p blink-annotate -p blink-overlay -p blink-orb --all-targets
-          cargo test -p blink-intent -p blink-audio -p blink-asr -p blink-llm -p blink-speculator -p blink-safety -p blink-models -p blink-mcp -p blink-annotate -p blink-overlay -p blink-orb
+          cargo check -p blink-intent -p blink-audio -p blink-asr -p blink-llm -p blink-speculator -p blink-safety -p blink-models -p blink-mcp -p blink-local -p blink-annotate -p blink-overlay -p blink-orb --all-targets
+          cargo test -p blink-intent -p blink-audio -p blink-asr -p blink-llm -p blink-speculator -p blink-safety -p blink-models -p blink-mcp -p blink-local -p blink-annotate -p blink-overlay -p blink-orb

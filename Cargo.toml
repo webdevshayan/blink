@@ -15,10 +15,11 @@ members = [
     "crates/blink-safety",
     "crates/blink-models",
     "crates/blink-mcp",
+    "crates/blink-local",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["webdevshayan <webdevshayan@gmail.com>"]
@@ -47,6 +48,7 @@ blink-speculator = { path = "crates/blink-speculator" }
 blink-safety = { path = "crates/blink-safety" }
 blink-models = { path = "crates/blink-models" }
 blink-mcp = { path = "crates/blink-mcp" }
+blink-local = { path = "crates/blink-local" }
 
 [profile.release]
 lto = true

@@ -83,8 +83,10 @@ $("provider").value = LS.provider;
 $("localModel").value = LS.localModel;
 $("ollamaUrl").value = LS.ollamaUrl;
 function toggleProviderRows() {
-  $("cloudRow").hidden = $("provider").value !== "cloud";
-  $("localRow").hidden = $("provider").value !== "local";
+  const p = $("provider").value;
+  $("cloudRow").hidden = p !== "cloud";
+  $("localRow").hidden = p !== "local";
+  $("offlineHint").hidden = p !== "offline";
 }
 toggleProviderRows();
 $("provider").addEventListener("change", () => { LS.provider = $("provider").value; toggleProviderRows(); });
@@ -202,6 +204,7 @@ $("gateNo").addEventListener("click", async () => {
 
 // ---- session: legacy visual autopilot ----
 $("startBtn").addEventListener("click", async () => {
+  if (LS.provider === "offline") { setStatus("offline mode is on — the visual autopilot needs the cloud tier", "err"); return; }
   const key = LS.key;
   const model = LS.model || $("model").value;
   if (!key) { setStatus("add your OpenRouter key in Settings first", "err"); return; }
@@ -280,6 +283,107 @@ $("voiceStopBtn").addEventListener("click", async () => {
 });
 
 // ---- models ----
+const ROLE_NAMES = { decision: "decision", tools: "tool calling", vision: "vision", judge: "judge", expert: "expert" };
+let fleetState = { models: [] };
+
+async function loadFleet() {
+  try {
+    const r = await invoke("offline_list");
+    fleetState = r;
+    $("fleetStatus").textContent = r.engine
+      ? `engine ✓ · ${r.models.filter((m) => m.downloaded).length}/${r.models.length} downloaded`
+      : "engine missing (reinstall or set BLINK_LLAMA_SERVER)";
+    const wrap = $("fleet");
+    wrap.innerHTML = "";
+    const card = document.createElement("div");
+    card.className = "pack";
+    const title = document.createElement("b");
+    title.textContent = `offline fleet · ${r.models.reduce((s, m) => s + (m.downloaded ? m.mb : 0), 0)} of ${r.models.reduce((s, m) => s + m.mb, 0)} MB on disk`;
+    card.appendChild(title);
+    for (const m of r.models) {
+      const row = document.createElement("div");
+      row.className = "packModel";
+      row.id = "fleet-" + m.id;
+      const badge = document.createElement("span");
+      badge.textContent = `${ROLE_NAMES[m.role] || m.role}`;
+      badge.className = "muted";
+      row.innerHTML = `<span>${m.label}</span><span class="muted">${m.params} · ${m.mb} MB · ${m.license}${m.core ? " · core" : ""}</span>`;
+      row.insertBefore(badge, row.firstChild);
+      const status = document.createElement("span");
+      status.className = "muted";
+      if (m.downloaded) {
+        const testBtn = document.createElement("button");
+        testBtn.textContent = "test";
+        testBtn.addEventListener("click", async () => {
+          testBtn.textContent = "…";
+          try {
+            const t = await invoke("offline_test", { role: m.role });
+            status.textContent = `✓ ${t.ms} ms — “${t.reply}”`;
+          } catch (e) { status.textContent = "✗ " + e; }
+        });
+        const delBtn = document.createElement("button");
+        delBtn.textContent = "remove";
+        delBtn.addEventListener("click", async () => {
+          delBtn.disabled = true;
+          try {
+            await invoke("offline_delete", { id: m.id });
+            status.textContent = "";
+            delBtn.disabled = false;
+            loadFleet();
+          } catch (e) { status.textContent = "✗ " + e; delBtn.disabled = false; }
+        });
+        row.appendChild(testBtn);
+        row.appendChild(delBtn);
+      } else {
+        const dlBtn = document.createElement("button");
+        dlBtn.textContent = `download (${m.mb} MB)`;
+        dlBtn.addEventListener("click", () => downloadFleetModel(m.id, dlBtn, status));
+        row.appendChild(dlBtn);
+      }
+      row.appendChild(status);
+      card.appendChild(row);
+    }
+    wrap.appendChild(card);
+  } catch (e) {
+    $("fleetStatus").textContent = "error: " + e;
+  }
+}
+
+async function downloadFleetModel(id, btn, status) {
+  btn.disabled = true;
+  btn.textContent = "downloading…";
+  try {
+    await invoke("offline_download", { id });
+    status.textContent = "";
+    loadFleet();
+  } catch (e) {
+    btn.textContent = "download";
+    btn.disabled = false;
+    status.textContent = "✗ " + e;
+  }
+}
+
+$("fleetCoreBtn").addEventListener("click", async () => {
+  const btn = $("fleetCoreBtn");
+  const core = fleetState.models.filter((m) => m.core && !m.downloaded);
+  if (core.length === 0) { btn.textContent = "core already on disk ✓"; return; }
+  btn.disabled = true;
+  for (const m of core) {
+    btn.textContent = `downloading ${m.id}…`;
+    try {
+      await invoke("offline_download", { id: m.id });
+      loadFleet();
+    } catch (e) { addLine("err", `fleet download: ${e}`); break; }
+  }
+  btn.textContent = "download core trio (~1.0 GB)";
+  btn.disabled = false;
+  loadFleet();
+});
+$("fleetStopBtn").addEventListener("click", async () => {
+  await invoke("offline_stop_all");
+  addLine("info", "local engines stopped");
+});
+
 async function loadModels() {
   try {
     const r = await invoke("models_list");
@@ -316,6 +420,7 @@ async function loadModels() {
     $("ollamaStatus").textContent = "error: " + e;
   }
 }
+loadFleet();
 loadModels();
 
 // ---- chat ----
@@ -324,8 +429,9 @@ $("chatBtn").addEventListener("click", async () => {
   if (!msg) return;
   $("chatInput").value = "";
   addChat("user", "you: " + msg);
-  if (!LS.key) { addChat("err", "add your OpenRouter key in Settings first"); return; }
-  addChat("info", "thinking…");
+  if (LS.provider !== "offline" && !LS.key) { addChat("err", "add your OpenRouter key in Settings first"); return; }
+  if (LS.provider === "offline") addChat("info", "thinking (offline fleet)…");
+  else addChat("info", "thinking…");
   try {
     const reply = await invoke("chat_send", {
       key: LS.key,
@@ -414,6 +520,19 @@ listen("blink://event", (ev) => {
       break;
     case "model-pull":
       addLine("info", `pull ${p.model}: ${p.label}`);
+      break;
+    // offline fleet downloads
+    case "offline-dl": {
+      const row = $("fleet-" + p.model);
+      if (row) {
+        const status = row.querySelector("span.muted:last-of-type");
+        if (status) status.textContent = `${(p.done / 1048576).toFixed(0)} / ${(p.total / 1048576).toFixed(0)} MB`;
+      }
+      break;
+    }
+    case "offline-dl-done":
+      addLine("done", `downloaded ${p.model} — verified`);
+      loadFleet();
       break;
     // visual autopilot (legacy cloud loop)
     case "start":

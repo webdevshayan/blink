@@ -88,17 +88,28 @@
       <div id="voiceStatus" class="status">mic off</div>
       <label class="lbl">Live transcript</label>
       <ul id="asrLog" class="transcript"></ul>
-      <p class="muted">Voice needs an ASR key: Settings → BYOK → ASR (Groq free tier works, or reuse your OpenRouter key). Final transcripts run the pipeline automatically. Say “stop” to cancel.</p>
+      <p class="muted">Voice needs an ASR key: Settings → BYOK → ASR (Groq free tier works, or reuse your OpenRouter key). Voice transcription is cloud-only for now — the offline local-whisper pack is on the roadmap. Final transcripts run the pipeline automatically. Say “stop” to cancel.</p>
     </section>
 
     <!-- MODELS -->
     <section id="viewModels" class="view" hidden>
       <div class="row">
-        <div class="col grow"><b>Local models (Ollama)</b></div>
+        <div class="col grow"><b>Offline fleet (built-in engine)</b></div>
+        <span id="fleetStatus" class="muted">checking…</span>
+      </div>
+      <div class="row">
+        <button id="fleetCoreBtn" class="ghost grow">Download core trio (~1.0 GB)</button>
+        <button id="fleetStopBtn" class="ghost">Stop engines</button>
+      </div>
+      <div id="fleet" class="packs"></div>
+      <p class="muted">Six Apache-2.0 open-source models, every one under 1B parameters — a decision model, a tool-calling expert, a vision grounder, a safety judge and a single-task code expert. Downloaded once from Hugging Face (SHA-256 verified), then served by the bundled llama.cpp engine on 127.0.0.1. Fully offline: zero cloud calls while Settings → Planner is “Offline”.</p>
+
+      <div class="row" style="margin-top:14px">
+        <div class="col grow"><b>Local models (Ollama — optional)</b></div>
         <span id="ollamaStatus" class="muted">checking…</span>
       </div>
       <div id="packs" class="packs"></div>
-      <p class="muted">Packs from the spec: Minimal (~600 MB: ASR + Tev router), Standard (~1.2 GB: + planner + grounder), Power (~4 GB: + Dexter + 4B planner). Models download via Ollama; nothing is bundled in the installer.</p>
+      <p class="muted">Packs from the spec: Minimal (~600 MB: ASR + Tev router), Standard (~1.2 GB: + planner + grounder), Power (~4 GB: + Dexter + 4B planner). These download via a separate Ollama install; the offline fleet above needs none.</p>
     </section>
 
     <!-- CHAT -->
@@ -118,8 +129,10 @@
       <label class="lbl">Planner</label>
       <select id="provider">
         <option value="cloud">Cloud (BYOK — OpenRouter free models)</option>
+        <option value="offline">Offline — built-in fleet (no internet after download)</option>
         <option value="local">Local (Ollama)</option>
       </select>
+      <p id="offlineHint" class="muted" hidden>Offline mode: everything runs on this machine via the bundled engine — no key, no cloud. Download the models in the Models tab first (core trio is enough). Voice transcription still needs an ASR key unless you type goals.</p>
       <div id="cloudRow">
         <label class="lbl">OpenRouter API key (BYOK — stays in your OS key store)</label>
         <div class="row">

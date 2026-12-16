@@ -1,3 +1,4 @@
+mod offline;
 mod pipeline;
 mod screen_impl;
 mod settings;
@@ -437,12 +438,44 @@ async fn openrouter_models(key: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 async fn chat_send(
+    app: AppHandle,
     state: SharedState<'_>,
     key: String,
     model: String,
     message: String,
     with_screen: bool,
 ) -> Result<String, String> {
+    // offline fleet chat: no key, no cloud — decision model for text, the
+    // vision grounder when the question is about the current screen.
+    if settings::Settings::load().provider == "offline" {
+        let role = if with_screen {
+            blink_local::FleetRole::Vision
+        } else {
+            blink_local::FleetRole::Decision
+        };
+        let url = offline::ensure_role(&app, role).await?;
+        let mut msgs = vec![json!({"role": "system", "content": "You are Blink's assistant — concise, friendly, practical. Answer briefly."})];
+        if with_screen {
+            let frame = state.last_frame.lock().unwrap().clone();
+            match frame {
+                Some(b64) => msgs.push(json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": format!("Here is the current screen.\n\nQuestion: {message}")},
+                        {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{b64}")}}
+                    ]
+                })),
+                None => msgs.push(json!({"role": "user", "content": format!("(no screen captured yet)\n\n{message}")})),
+            }
+        } else {
+            msgs.push(json!({"role": "user", "content": message}));
+        }
+        let http = reqwest::Client::new();
+        let msg = blink_local::chat_once(&http, &url, serde_json::Value::Array(msgs), None, 512)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(msg.get("content").and_then(|c| c.as_str()).unwrap_or("(empty reply)").to_string());
+    }
     if key.trim().is_empty() {
         return Err("Add your OpenRouter API key in Settings first (BYOK).".into());
     }
@@ -474,6 +507,7 @@ pub fn run() {
         .manage(AppShared::default())
         .manage(pipeline::PipelineState::default())
         .manage(voice::VoiceState::default())
+        .manage(offline::OfflineState::default())
         .invoke_handler(tauri::generate_handler![
             start_agent,
             stop_agent,
@@ -497,10 +531,19 @@ pub fn run() {
             byok_status,
             models_list,
             model_pull,
+            offline_list,
+            offline_download,
+            offline_delete,
+            offline_test,
+            offline_stop_all,
             orb_rect,
             orb_settle
         ])
         .setup(|app| {
+            // resolve the bundled offline engine once: env → resource dir → PATH
+            let resource = app.path().resolve("bin", tauri::path::BaseDirectory::Resource).ok();
+            let engine = offline::OfflineState::resolve_engine(resource);
+            *app.state::<offline::OfflineState>().engine.lock().unwrap() = engine;
             WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
                 .title("Blink")
                 .inner_size(430.0, 780.0)
@@ -513,8 +556,14 @@ pub fn run() {
             spawn_orb_hover_watcher(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Blink");
+        .build(tauri::generate_context!())
+        .expect("error while running Blink")
+        .run(|app_handle, event| {
+            // fleet servers must never outlive the app
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                offline::kill_all(app_handle);
+            }
+        });
 }
 
 /// Orb hover watcher (§6.5): the overlay is click-through everywhere except

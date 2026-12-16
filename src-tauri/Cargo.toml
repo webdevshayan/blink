@@ -1,6 +1,6 @@
 [package]
 name = "blink"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Blink — voice-driven agentic computer use. Fully local pipeline + BYOK cloud tier, execution ladder (UIA → OCR → VLM → raw), Orb + annotations."
@@ -36,6 +36,7 @@ blink-speculator = { workspace = true }
 blink-safety = { workspace = true }
 blink-models = { workspace = true }
 blink-mcp = { workspace = true }
+blink-local = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
