@@ -1,0 +1,137 @@
+/* Blink overlay — visual layer (spec §3.2, §4.2). */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+.overlay-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none; /* click-through everywhere... (§4) */
+}
+
+.annotation-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ...except the Orb, the agent's body (§6.2 Option A) */
+.orb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  border-radius: 9999px;
+  cursor: grab;
+  touch-action: none;
+  will-change: transform;
+  transition: background 180ms ease, box-shadow 180ms ease;
+  background: radial-gradient(circle at 35% 30%, #7dd3fc 0%, #0ea5e9 55%, #0369a1 100%);
+}
+
+.orb--dragging {
+  cursor: grabbing;
+}
+
+/* idle — solid, soft shadow */
+.orb--idle {
+  box-shadow: 0 6px 16px rgba(2, 32, 63, 0.45), inset 0 1px 2px rgba(255, 255, 255, 0.4);
+}
+
+/* listening — subtle breathing pulse (ASR capturing) */
+.orb--listening {
+  animation: orb-breathe 2.4s ease-in-out infinite;
+  box-shadow: 0 6px 16px rgba(2, 32, 63, 0.45), inset 0 1px 2px rgba(255, 255, 255, 0.4);
+}
+
+@keyframes orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+/* thinking — orbiting ring (model running) */
+.orb--thinking::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  border-top-color: #38bdf8;
+  border-right-color: rgba(56, 189, 248, 0.4);
+  animation: orb-spin 1s linear infinite;
+}
+
+@keyframes orb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* acting — tight bright ring (executing an action) */
+.orb--acting {
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.9), 0 0 18px rgba(34, 211, 238, 0.6),
+    0 6px 16px rgba(2, 32, 63, 0.45);
+}
+
+/* blocked — amber, static (waiting for user confirmation) */
+.orb--blocked {
+  background: radial-gradient(circle at 35% 30%, #fde68a 0%, #f59e0b 60%, #b45309 100%);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.8), 0 6px 16px rgba(2, 32, 63, 0.45);
+  cursor: not-allowed;
+}
+
+/* error — red flash, then back to idle */
+.orb--error {
+  background: radial-gradient(circle at 35% 30%, #fca5a5 0%, #ef4444 60%, #991b1b 100%);
+  animation: orb-flash 0.9s ease-in-out;
+}
+
+@keyframes orb-flash {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  25%,
+  75% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.7);
+  }
+}
+
+/* click ripple (§3.1) */
+.ripple {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 9999px;
+  border: 2px solid rgba(56, 189, 248, 0.85);
+  pointer-events: none;
+  animation: ripple-expand 0.6s ease-out forwards;
+}
+
+@keyframes ripple-expand {
+  from {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(5.5);
+    opacity: 0;
+  }
+}

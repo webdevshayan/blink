@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/blink-annotate",
+    "crates/blink-orb",
+    "crates/blink-overlay",
+    "crates/blink-app",
+]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+authors = ["webdevshayan <webdevshayan@gmail.com>"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+toml = "0.8"
+blink-annotate = { path = "crates/blink-annotate" }
+blink-orb = { path = "crates/blink-orb" }
+blink-overlay = { path = "crates/blink-overlay" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
