@@ -1,0 +1,78 @@
+name: release
+
+# Blink ships as a Windows desktop agent, so the v0 release is built on a real
+# Windows runner (MSVC toolchain, WebView2 SDK) — not cross-compiled. Tag a
+# v* ref and this workflow builds the Tauri 2 shell, stages a portable zip and
+# publishes the GitHub release.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build the UI (tsc + vite)
+        run: npm --prefix ui ci && npm --prefix ui run build
+
+      - name: Build the Tauri shell (release)
+        run: cargo build --release -p blink-app
+
+      - name: Stage the portable zip
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          VERSION="${TAG#v}"
+          STAGE="blink-${VERSION}-win"
+          mkdir -p dist/"$STAGE"
+          cp target/release/blink-app.exe dist/"$STAGE"/Blink.exe
+          cp README.md config.example.toml dist/"$STAGE"/
+          cp -r docs dist/"$STAGE"/docs
+          cat > dist/"$STAGE"/INSTALL-WINDOWS.txt <<'EOF'
+Blink (Windows) — quickstart
+
+  1. Expand-Archive blink-<version>-x86_64-windows.zip
+  2. cd into the folder and run .\Blink.exe
+
+Requirements:
+  - Windows 10/11 x86-64
+  - Microsoft Edge WebView2 Runtime (preinstalled on Windows 11; on Windows 10
+    install it from https://developer.microsoft.com/microsoft-edge/webview2 )
+  - A microphone if you use the voice lane
+
+First run creates config.toml next to the exe (see config.example.toml).
+EOF
+          cd dist && powershell -Command "Compress-Archive -Path '$STAGE' -DestinationPath 'blink-${VERSION}-x86_64-windows.zip' -Force"
+          sha256sum "blink-${VERSION}-x86_64-windows.zip" > sha256sums.txt
+          ls -la
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release create "$TAG" \
+            "dist/blink-${VERSION}-x86_64-windows.zip" \
+            "dist/sha256sums.txt" \
+            --title "Blink ${TAG} — v0 public release (Windows)" \
+            --notes "First public Blink release for Windows x86-64. Portable zip: Blink.exe (Tauri 2 shell with the Orb, live settings and the Right-Alt annotation lanes), config.example.toml, docs. Requires WebView2 Runtime (see INSTALL-WINDOWS.txt inside the zip). Checksums in sha256sums.txt."
