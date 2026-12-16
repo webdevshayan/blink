@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Blink overlay</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; pointer-events: none; }
+  #chip {
+    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    background: rgba(11, 13, 18, 0.92); border: 1px solid rgba(99, 102, 241, 0.7);
+    color: #e8ecf4; font-size: 13px; padding: 7px 14px; border-radius: 999px;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.5);
+    display: none;
+  }
+  #chip b { color: #22d3ee; }
+  #box {
+    position: fixed; width: 130px; height: 90px; display: none;
+    border: 3px solid #22d3ee; border-radius: 10px;
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.25), 0 0 24px rgba(34, 211, 238, 0.45);
+    transition: all 0.12s ease;
+  }
+  #boxLabel {
+    position: fixed; display: none;
+    background: #22d3ee; color: #06232a; font-size: 12px; font-weight: 700;
+    padding: 3px 9px; border-radius: 7px; transform: translate(-50%, 0);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.4);
+  }
+  #banner {
+    position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+    background: rgba(245, 158, 11, 0.95); color: #201500;
+    font-size: 14px; font-weight: 700; padding: 10px 18px; border-radius: 12px;
+    display: none; box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+  }
+  #final {
+    position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+    max-width: 70vw;
+    background: rgba(16, 185, 129, 0.95); color: #04231a;
+    font-size: 14px; font-weight: 600; padding: 10px 18px; border-radius: 12px;
+    display: none; box-shadow: 0 6px 24px rgba(0,0,0,0.5); line-height: 1.4;
+  }
+  #final.err { background: rgba(239, 68, 68, 0.95); color: #2a0505; }
+</style>
+</head>
+<body>
+  <div id="chip"></div>
+  <div id="box"></div>
+  <div id="boxLabel"></div>
+  <div id="banner"></div>
+  <div id="final"></div>
+  <script src="overlay.js"></script>
+</body>
+</html>

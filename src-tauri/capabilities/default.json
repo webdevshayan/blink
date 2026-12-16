@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Blink panel and overlay windows",
+  "windows": ["panel", "overlay"],
+  "permissions": ["core:default"]
+}

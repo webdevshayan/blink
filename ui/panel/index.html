@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Blink</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">B</div>
+      <div>
+        <h1>BLINK</h1>
+        <p class="sub">agentic computer use · BYOK</p>
+      </div>
+    </div>
+    <div id="statusDot" class="dot idle" title="idle"></div>
+  </header>
+
+  <nav>
+    <button id="tabSession" class="tab active">Session</button>
+    <button id="tabChat" class="tab">Chat</button>
+    <button id="tabSettings" class="tab">Settings</button>
+  </nav>
+
+  <main>
+    <!-- SESSION -->
+    <section id="viewSession" class="view">
+      <label class="lbl">Goal</label>
+      <textarea id="goal" rows="3" placeholder="e.g. Open the browser, search for Rust 2026 release notes and summarize them"></textarea>
+
+      <div class="row">
+        <div class="col">
+          <label class="lbl">Speed</label>
+          <select id="speed">
+            <option value="normal">Normal</option>
+            <option value="fastest">Fastest</option>
+          </select>
+        </div>
+        <div class="col grow" id="btnCluster">
+          <button id="startBtn" class="primary">Start</button>
+          <button id="stopBtn" class="danger" hidden>Stop</button>
+          <button id="resumeBtn" class="ghost" hidden>Resume</button>
+        </div>
+      </div>
+
+      <div id="steerBox" hidden>
+        <label class="lbl">Steer it mid-flight</label>
+        <div class="row">
+          <input id="steer" class="grow" placeholder="type an instruction… (type “resume” to unblock)" />
+          <button id="steerBtn">Send</button>
+        </div>
+      </div>
+
+      <div id="status" class="status">idle — screen untouched</div>
+
+      <label class="lbl">Transcript</label>
+      <ul id="transcript" class="transcript"></ul>
+
+      <footer>Esc ×2 stops · move your mouse to take over · open-source clone, BYOK via OpenRouter free models</footer>
+    </section>
+
+    <!-- CHAT -->
+    <section id="viewChat" class="view" hidden>
+      <ul id="chatLog" class="transcript"></ul>
+      <div class="row chatRow">
+        <label class="chk"><input type="checkbox" id="withScreen" checked /> use current screen</label>
+      </div>
+      <div class="row">
+        <input id="chatInput" class="grow" placeholder="Ask about the screen or anything…" />
+        <button id="chatBtn" class="primary">Send</button>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="viewSettings" class="view" hidden>
+      <label class="lbl">OpenRouter API key (BYOK — stays on your device)</label>
+      <div class="row">
+        <input id="apiKey" class="grow" type="password" placeholder="sk-or-v1-…" />
+        <button id="saveKeyBtn">Save</button>
+      </div>
+      <div class="row">
+        <button id="validateBtn" class="ghost">Validate key</button>
+        <span id="keyInfo" class="muted"></span>
+      </div>
+
+      <label class="lbl">Model (free vision models via OpenRouter)</label>
+      <div class="row">
+        <select id="model" class="grow"><option value="">— refresh models first —</option></select>
+        <button id="refreshModelsBtn">Refresh</button>
+      </div>
+      <div id="modelInfo" class="muted"></div>
+
+      <label class="lbl">Custom instructions (optional)</label>
+      <textarea id="custom" rows="3" placeholder="e.g. Prefer keyboard shortcuts. Never touch system settings."></textarea>
+      <button id="saveSettingsBtn">Save settings</button>
+      <div id="settingsMsg" class="muted"></div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

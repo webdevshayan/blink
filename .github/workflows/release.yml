@@ -1,0 +1,26 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build & publish Windows installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "Blink v__VERSION__ — Windows"
+          releaseBody: "Blink v__VERSION__ — agentic computer use on your desktop. BYOK: Settings → paste a free OpenRouter key → Refresh models → pick one → Start. Esc ×2 stops the agent. Move your mouse to take over. Installer: NSIS .exe (auto-installs WebView2 if missing)."
+          releaseDraft: false
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc
