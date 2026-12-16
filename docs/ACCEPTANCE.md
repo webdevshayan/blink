@@ -1,9 +1,13 @@
 # Acceptance Criteria — Visual Layer Addendum (Definition of Done additions)
 
-Status after the initial implementation. Test evidence: `cargo test
---workspace` (48 tests green) and `tsc --noEmit` + `vite build` (clean) on
-Linux for the pure layers; the Windows glue compiles only on a Windows host
-(see "Verification boundary" below).
+Status after agent-m completion pass (2026-12-16). Test evidence, all
+re-verified this pass: `cargo test --workspace` (54 tests green: physics,
+schema, store lifecycle, state graph, ownership/yield, config roundtrip, event
+contracts incl. the moved overlay-fullscreen payload) and `tsc --noEmit` +
+`vite build` (clean) on Linux for the pure layers. The Windows shell is now
+also compile-verified WITHOUT a Windows host: `cargo check --workspace
+--all-features --target x86_64-pc-windows-msvc` passes clean (see
+"Verification boundary" below).
 
 | # | Criterion | Status | Where |
 | --- | --- | --- | --- |
@@ -34,5 +38,16 @@ thresholds) rebroadcast via `orb:config`.
 The Rust workspace is structured so every pure module compiles and tests on
 any OS: Windows-only glue (`tauri`, `windows` crates, `SetWinEventHook`,
 `EnumWindows`, `WS_EX_NOACTIVATE`) sits behind `cfg(windows)` and
-target-specific dependency tables. A `windows-latest cargo check --all-features`
-CI job is the recommended next gate for the shell crate.
+target-specific dependency tables. This pass closed the verification gap: the
+Windows glue now typechecks on any host via the cross-target check above
+(`rustup target add x86_64-pc-windows-msvc` once, then the check command).
+Fixes shipped in the same pass, all found by that check:
+`SetWinEventHook`/`HWINEVENTHOOK` re-imported from `Win32_UI_Accessibility`
+(windows 0.58), physical placement via `set_position(Physical)`/
+`set_size(Physical)`, the overlay-fullscreen event moved to
+`blink-overlay::events` (breaks the `blink-orb` <-> `blink-overlay` cycle),
+commands made private (tauri-apps/tauri #3198 macro-namespace collision), the
+hitbox seeded through `OverlayManager::update_hitbox`, and the annotation-clear
+payload cloned per overlay iteration. A `windows-latest cargo check
+--all-features` CI job remains the recommended standing gate (workflow edits
+are Shayan-approval-gated, fleet law 2).

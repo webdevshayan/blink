@@ -41,7 +41,7 @@ cargo tauri build        # NSIS installer
 Pure crates build and test everywhere (window glue is `cfg(windows)`):
 
 ```bash
-cargo test --workspace   # 48 tests: physics, schema, store, states, ownership, config
+cargo test --workspace   # 54 tests: physics, schema, store, states, ownership, config, events
 npm --prefix ui run check  # TypeScript strict check
 ```
 
