@@ -16,7 +16,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "resources": ["bin/llama-server.exe"],
+    "resources": ["bin/*"],
     "icon": [
       "icons/icon.ico",
       "icons/icon.png",

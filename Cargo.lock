@@ -222,6 +222,7 @@ dependencies = [
  "device_query",
  "enigo",
  "image 0.25.10",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",

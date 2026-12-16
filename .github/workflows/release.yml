@@ -21,10 +21,12 @@ jobs:
           Invoke-WebRequest -Uri $url -OutFile engine.zip
           Expand-Archive engine.zip -DestinationPath engine
           New-Item -ItemType Directory -Force src-tauri/bin | Out-Null
-          $exe = Get-ChildItem -Recurse -Filter llama-server.exe engine | Select-Object -First 1
-          if (-not $exe) { throw "llama-server.exe not found in engine zip" }
-          Copy-Item $exe.FullName src-tauri/bin/llama-server.exe
-          "bundled llama-server: {0:N1} MB" -f ((Get-Item src-tauri/bin/llama-server.exe).Length / 1MB)
+          Copy-Item engine/* src-tauri/bin/ -Force
+          # llama-server.exe is a small launcher stub; the real code is llama-server-impl.dll
+          if (-not (Test-Path src-tauri/bin/llama-server.exe)) { throw "llama-server.exe missing after extract" }
+          $impl = Get-Item src-tauri/bin/llama-server-impl.dll -ErrorAction SilentlyContinue
+          if (-not $impl -or $impl.Length -lt 5MB) { throw "llama-server-impl.dll missing or too small — engine layout changed" }
+          "engine files: $((Get-ChildItem src-tauri/bin).Count), impl dll: {0:N1} MB" -f ($impl.Length / 1MB)
       - name: Build & publish Windows installer
         uses: tauri-apps/tauri-action@v0
         env:

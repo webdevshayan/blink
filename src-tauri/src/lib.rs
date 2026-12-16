@@ -531,11 +531,11 @@ pub fn run() {
             byok_status,
             models_list,
             model_pull,
-            offline_list,
-            offline_download,
-            offline_delete,
-            offline_test,
-            offline_stop_all,
+            offline::offline_list,
+            offline::offline_download,
+            offline::offline_delete,
+            offline::offline_test,
+            offline::offline_stop_all,
             orb_rect,
             orb_settle
         ])

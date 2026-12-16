@@ -11,6 +11,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Fetch the llama.cpp engine (bundled Tauri resource — build.rs validates it)
+        shell: pwsh
+        run: |
+          $tag = "b13368"
+          $url = "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-win-cpu-x64.zip"
+          Invoke-WebRequest -Uri $url -OutFile engine.zip
+          Expand-Archive engine.zip -DestinationPath engine
+          New-Item -ItemType Directory -Force src-tauri/bin | Out-Null
+          Copy-Item engine/* src-tauri/bin/ -Force
+          if (-not (Test-Path src-tauri/bin/llama-server.exe)) { throw "llama-server.exe missing after extract" }
+          "engine files: $((Get-ChildItem src-tauri/bin).Count)"
       - name: Check agent-core (all targets incl tests)
         run: cargo check -p agent-core --all-targets
       - name: Check full workspace (Tauri app)

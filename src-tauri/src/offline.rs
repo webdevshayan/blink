@@ -50,7 +50,7 @@ impl OfflineState {
         if let Some(f) = guard.as_ref() {
             return Ok(f.clone());
         }
-        let f = Arc::new(Fleet::new(engine, ModelStore::default_dir()));
+        let f = Arc::new(Fleet::new(engine, ModelStore::new(ModelStore::default_dir())));
         *guard = Some(f.clone());
         Ok(f)
     }
@@ -67,7 +67,7 @@ pub async fn ensure_role(app: &AppHandle, role: FleetRole) -> Result<String, Str
 /// Fleet inventory for the Models tab (catalog × store status).
 #[tauri::command]
 pub async fn offline_list(state: State<'_, OfflineState>) -> Result<serde_json::Value, String> {
-    let store = ModelStore::default_dir();
+    let store = ModelStore::new(ModelStore::default_dir());
     let models: Vec<serde_json::Value> = FLEET
         .iter()
         .map(|m| {
@@ -99,7 +99,7 @@ pub async fn offline_list(state: State<'_, OfflineState>) -> Result<serde_json::
 #[tauri::command]
 pub async fn offline_download(app: AppHandle, id: String) -> Result<(), String> {
     let m = FLEET.iter().find(|m| m.id == id).ok_or_else(|| format!("unknown fleet model {id}"))?;
-    let store = ModelStore::default_dir();
+    let store = ModelStore::new(ModelStore::default_dir());
     let app2 = app.clone();
     let id2 = id.clone();
     let path = blink_local::download_model(&store, m, move |done, total| {
@@ -121,7 +121,7 @@ pub async fn offline_download(app: AppHandle, id: String) -> Result<(), String> 
 #[tauri::command]
 pub async fn offline_delete(id: String) -> Result<(), String> {
     let m = FLEET.iter().find(|m| m.id == id).ok_or_else(|| format!("unknown fleet model {id}"))?;
-    let store = ModelStore::default_dir();
+    let store = ModelStore::new(ModelStore::default_dir());
     for p in [Some(store.gguf_path(m)), store.mmproj_path(m)].into_iter().flatten() {
         if p.exists() {
             std::fs::remove_file(&p).map_err(|e| e.to_string())?;

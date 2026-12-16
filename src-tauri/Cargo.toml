@@ -17,6 +17,7 @@ tauri = { version = "2", features = [] }
 agent-core = { path = "../agent-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 base64 = { workspace = true }
 image = { workspace = true }
