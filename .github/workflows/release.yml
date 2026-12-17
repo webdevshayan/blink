@@ -51,13 +51,17 @@ jobs:
           if (-not (Test-Path src-tauri/bin/whisper/whisper-server.exe)) { throw "whisper-server.exe missing after build" }
           if (-not (Test-Path src-tauri/bin/whisper/whisper.dll)) { throw "whisper.dll missing after build" }
           "whisper files: $((Get-ChildItem src-tauri/bin/whisper).Count)"
-      - name: Bundle the whole local fleet + the whisper model (ZERO download step for the user)
+      - name: Bundle the core local fleet + the whisper model (ZERO download step for the user)
         shell: pwsh
         run: |
-          # Every fleet GGUF (6 models + 2 vision projectors, ~2.4 GB total,
-          # all Apache-2.0) is downloaded here ONCE and verified against the
-          # SHA-256 digests pinned in crates/blink-local. The installer ships
-          # them all — the user installs Blink and the fleet just works.
+          # The CORE fleet ships bundled (~1.44 GB: decision + tools + vision +
+          # projector, all Apache-2.0), SHA-256 verified against the digests
+          # pinned in crates/blink-local. The judge/expert specialists stay
+          # downloadable — the FULL 6-model set (2.4 GB) crashed makensis
+          # (NSIS solid-LZMA mmapping > 2 GB payload) and GitHub caps release
+          # assets at 2 GiB. The core trio keeps planning, vision grounding
+          # and chat fully local with zero user downloads; the safety gate
+          # falls back to its built-in heuristic judge without the judge model.
           New-Item -ItemType Directory -Force src-tauri/models | Out-Null
           $hf = "https://huggingface.co"
           $models = @(
@@ -65,10 +69,6 @@ jobs:
             @{ file="qwen2.5-0.5b-instruct-q4_k_m.gguf"; url="$hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"; sha="74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" },
             @{ file="SmolVLM-500M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-Q8_0.gguf"; sha="9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4" },
             @{ file="mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"; sha="d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150" },
-            @{ file="SmolVLM-256M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/SmolVLM-256M-Instruct-Q8_0.gguf"; sha="2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65" },
-            @{ file="mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"; sha="7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd" },
-            @{ file="smollm2-360m-instruct-q8_0.gguf"; url="$hf/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf"; sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201" },
-            @{ file="qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"; url="$hf/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"; sha="1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32" },
             @{ file="ggml-base.bin"; url="$hf/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"; sha="" }
           )
           foreach ($m in $models) {
@@ -93,7 +93,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Blink v__VERSION__ — Orb only, everything bundled"
-          releaseBody: "Blink v__VERSION__ — the orb IS the app. Click the orb: autoresizing task box, hold-to-talk mic, live screen + mic lanes, and the agent runs real tasks on your screen. Everything is bundled: the llama.cpp engine, the 6-model offline fleet (~2.4 GB of sub-1B Apache-2.0 specialists) and whisper.cpp speech-to-text with its model. NO settings window, NO model downloads, NO keys needed — install and it works, completely local. Global hotkeys: Alt+Space toggles the orb, Alt+B opens the input card. Esc ×2 / Stop button / mouse movement stops the agent. BYOK (OpenRouter) still optional for cloud models via settings.json. Installer: NSIS .exe (auto-installs WebView2 if missing). This release is launch-verified: CI installs it on a clean Windows runner, starts the app, and asserts the orb window actually shows."
+          releaseBody: "Blink v__VERSION__ — the orb IS the app. Click the orb: autoresizing task box, hold-to-talk mic, live screen + mic lanes, and the agent runs real tasks on your screen. Everything is bundled: the llama.cpp engine, the core offline fleet (decision + tools + vision, ~1.4 GB of Apache-2.0 GGUF specialists) and whisper.cpp speech-to-text with its model. NO settings window, NO model downloads, NO keys needed — install and it works, completely local. Global hotkeys: Alt+Space toggles the orb, Alt+B opens the input card. Esc ×2 / Stop button / mouse movement stops the agent. BYOK (OpenRouter) still optional for cloud models via settings.json. Installer: NSIS .exe (auto-installs WebView2 if missing). This release is launch-verified: CI installs it on a clean Windows runner, starts the app, and asserts the orb window actually shows."
           releaseDraft: false
           prerelease: false
           args: --target x86_64-pc-windows-msvc
@@ -136,9 +136,9 @@ jobs:
           $script:installDir | Out-File -FilePath $env:RUNNER_TEMP\blink-install-dir.txt -Encoding utf8
           Get-Content $env:RUNNER_TEMP\blink-install-dir.txt
           if (-not (Test-Path (Join-Path $script:installDir "Blink.exe"))) { throw "Blink.exe missing in install dir" }
-          # v0.6.0 bundling gate: the fleet + whisper model must be on disk
+          # v0.6.0 bundling gate: core fleet (4 files) + whisper model on disk
           $bundled = Get-ChildItem (Join-Path $script:installDir "models") -ErrorAction SilentlyContinue
-          if (-not $bundled -or $bundled.Count -lt 9) { throw "bundled fleet incomplete — models dir missing or fewer than 9 files" }
+          if (-not $bundled -or $bundled.Count -lt 5) { throw "bundled fleet incomplete — models dir missing or fewer than 5 files" }
           if (-not (Test-Path (Join-Path $script:installDir "bin\whisper\whisper-server.exe"))) { throw "bundled whisper-server.exe missing" }
           "bundled model files: $($bundled.Count)"
       - name: Launch the app and verify it actually shows (process alive + setup log complete + window)
