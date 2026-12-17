@@ -64,6 +64,15 @@ pub async fn ensure_role(app: &AppHandle, role: FleetRole) -> Result<String, Str
     fleet.ensure(role).await.map_err(|e| e.to_string())
 }
 
+/// The fleet's per-session auth token (issue #5): every fleet client must
+/// send it as `Authorization: Bearer <key>`. Creates the `Fleet` lazily
+/// (cheap, spawns nothing) so callers can pair it with `ensure_role`.
+pub fn fleet_api_key(app: &AppHandle) -> Result<String, String> {
+    let state = app.state::<OfflineState>();
+    let fleet = state.fleet()?;
+    Ok(fleet.api_key().to_string())
+}
+
 /// Fleet inventory for the Models tab (catalog × store status).
 #[tauri::command]
 pub async fn offline_list(state: State<'_, OfflineState>) -> Result<serde_json::Value, String> {
@@ -143,12 +152,13 @@ pub async fn offline_test(app: AppHandle, role: String) -> Result<serde_json::Va
         other => return Err(format!("unknown fleet role {other}")),
     };
     let url = ensure_role(&app, fleet_role).await?;
+    let key = fleet_api_key(&app)?;
     let started = std::time::Instant::now();
     let http = reqwest::Client::new();
     let messages = json!([
         {"role": "user", "content": "Reply with exactly: OK"}
     ]);
-    let msg = blink_local::chat_once(&http, &url, messages, None, 16)
+    let msg = blink_local::chat_once(&http, &url, Some(&key), messages, None, 16)
         .await
         .map_err(|e| e.to_string())?;
     let ms = started.elapsed().as_millis() as u64;

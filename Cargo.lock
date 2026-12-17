@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "blink"
-version = "0.4.2"
+version = "0.4.0"
 dependencies = [
  "agent-core",
  "async-trait",
@@ -309,6 +309,7 @@ name = "blink-local"
 version = "0.4.2"
 dependencies = [
  "blink-models",
+ "getrandom 0.3.4",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

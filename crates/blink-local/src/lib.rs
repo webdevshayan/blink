@@ -22,6 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -32,6 +33,8 @@ pub enum FleetError {
     MissingModel { model: String },
     #[error("fleet http error ({status}): {body}")]
     Http { status: u16, body: String },
+    #[error("chat body too large ({bytes} bytes > {max} cap)")]
+    BodyTooLarge { bytes: usize, max: usize },
     #[error("fleet network error: {0}")]
     Network(String),
     #[error("engine start failed: {0}")]
@@ -76,6 +79,58 @@ pub fn port_for(role: FleetRole) -> u16 {
 
 pub fn base_url_for(role: FleetRole) -> String {
     format!("http://127.0.0.1:{}/v1", port_for(role))
+}
+
+/// Per-session auth token for the fleet servers (security: loopback
+/// hardening, issue #5): 32 OS-random bytes, hex-encoded. Generated once
+/// per `Fleet` (per app session) and handed to every role's `llama-server`
+/// via `--api-key`; every in-app client sends it as
+/// `Authorization: Bearer <key>`. Another local process that only knows
+/// the fixed ports now gets 401 instead of free model access.
+pub fn generate_api_key() -> String {
+    let mut buf = [0u8; 32];
+    getrandom::fill(&mut buf).expect("OS entropy unavailable");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Request-body cap for fleet chat calls (issue #7 size cap). A base64
+/// inflated full-screen JPEG stays under ~1 MB; 2 MB is the ceiling.
+pub const MAX_CHAT_BODY_BYTES: usize = 2_000_000;
+
+/// Reject oversized bodies BEFORE they hit the wire. Pure, so tests can
+/// cover it without an engine.
+fn check_body_size(bytes: usize) -> FleetResult<()> {
+    if bytes > MAX_CHAT_BODY_BYTES {
+        return Err(FleetError::BodyTooLarge { bytes, max: MAX_CHAT_BODY_BYTES });
+    }
+    Ok(())
+}
+
+/// Client-side rate limit (issue #7): one process-wide token bucket
+/// (capacity 30, refill 30 tokens/s) shared by every fleet chat call.
+/// The per-session `--api-key` is the boundary against OTHER local
+/// processes; this bucket stops OUR loops from hammering the engines.
+async fn rate_limit() {
+    const CAP: f64 = 30.0;
+    const RATE: f64 = 30.0; // tokens per second
+    static BUCKET: OnceLock<std::sync::Mutex<(f64, std::time::Instant)>> = OnceLock::new();
+    let bucket = BUCKET.get_or_init(|| std::sync::Mutex::new((CAP, std::time::Instant::now())));
+    loop {
+        let wait;
+        {
+            let mut g = bucket.lock().unwrap();
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(g.1).as_secs_f64();
+            g.1 = now;
+            g.0 = (g.0 + elapsed * RATE).min(CAP);
+            if g.0 >= 1.0 {
+                g.0 -= 1.0;
+                return;
+            }
+            wait = ((1.0 - g.0) / RATE).max(0.005);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs_f64(wait)).await;
+    }
 }
 
 /// One downloadable fleet entry (GGUF + optional mmproj twin for vision).
@@ -387,10 +442,13 @@ pub fn find_engine(candidates: &[std::path::PathBuf]) -> Option<std::path::PathB
 
 /// `llama-server` argv for one fleet role. Pure — unit-tested without an
 /// engine. CPU-only by default (`-ngl 0`), overridden by `BLINK_FLEET_NGL`.
+/// Always loopback (`--host 127.0.0.1`, never 0.0.0.0) and always
+/// `--api-key <session key>` so the port is useless without the token.
 pub fn server_args(
     gguf: &std::path::Path,
     mmproj: Option<&std::path::Path>,
     port: u16,
+    api_key: &str,
 ) -> Vec<String> {
     let ngl = std::env::var("BLINK_FLEET_NGL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into());
     let mut args = vec![
@@ -400,6 +458,8 @@ pub fn server_args(
         "127.0.0.1".into(),
         "--port".into(),
         port.to_string(),
+        "--api-key".into(),
+        api_key.to_string(),
         "-c".into(),
         "4096".into(),
         "-ngl".into(),
@@ -419,6 +479,8 @@ pub fn server_args(
 pub struct Fleet {
     pub engine: std::path::PathBuf,
     pub store: ModelStore,
+    /// per-session token shared by every role server (issue #5)
+    pub api_key: String,
     children: std::sync::Mutex<std::collections::HashMap<FleetRole, tokio::process::Child>>,
     http: reqwest::Client,
 }
@@ -428,9 +490,15 @@ impl Fleet {
         Self {
             engine,
             store,
+            api_key: generate_api_key(),
             children: std::sync::Mutex::new(std::collections::HashMap::new()),
             http: reqwest::Client::new(),
         }
+    }
+
+    /// The session token every fleet client must send as a Bearer header.
+    pub fn api_key(&self) -> &str {
+        &self.api_key
     }
 
     /// Ensure the role's server is up; returns its `/v1` base URL.
@@ -442,7 +510,7 @@ impl Fleet {
         let model = self.store.pick(role, FLEET)?;
         let gguf = self.store.gguf_path(model);
         let mmproj = self.store.mmproj_path(model);
-        let args = server_args(&gguf, mmproj.as_deref(), port_for(role));
+        let args = server_args(&gguf, mmproj.as_deref(), port_for(role), &self.api_key);
         let mut cmd = tokio::process::Command::new(&self.engine);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
@@ -461,7 +529,7 @@ impl Fleet {
             let mut kids = self.children.lock().unwrap();
             kids.insert(role, child);
         }
-        wait_healthy(&self.http, &base_url_for(role), std::time::Duration::from_secs(60)).await?;
+        wait_healthy(&self.http, &base_url_for(role), std::time::Duration::from_secs(60), Some(&self.api_key)).await?;
         Ok(base_url_for(role))
     }
 
@@ -485,14 +553,25 @@ impl Fleet {
 }
 
 /// Poll `/health` until the server reports ready (503 while loading).
-pub async fn wait_healthy(http: &reqwest::Client, base_url: &str, timeout: std::time::Duration) -> FleetResult<()> {
+/// Sends the session key too — harmless where `/health` is auth-exempt,
+/// required if a llama.cpp build ever gates it behind `--api-key`.
+pub async fn wait_healthy(
+    http: &reqwest::Client,
+    base_url: &str,
+    timeout: std::time::Duration,
+    api_key: Option<&str>,
+) -> FleetResult<()> {
     let health = base_url.trim_end_matches("/v1").to_string() + "/health";
     let started = std::time::Instant::now();
     loop {
         if started.elapsed() > timeout {
             return Err(FleetError::Network(format!("engine did not become healthy within {timeout:?} at {health}")));
         }
-        if let Ok(resp) = http.get(&health).send().await {
+        let mut req = http.get(&health);
+        if let Some(k) = api_key {
+            req = req.bearer_auth(k);
+        }
+        if let Ok(resp) = req.send().await {
             if resp.status().as_u16() == 200 {
                 return Ok(());
             }
@@ -527,18 +606,29 @@ pub fn build_chat_body(
 }
 
 /// One chat round-trip against a fleet server; returns `choices[0].message`
-/// so `blink_llm::parse_actions` can consume it unchanged.
+/// so `blink_llm::parse_actions` can consume it unchanged. Sends the
+/// session key (issue #5), throttles through the shared token bucket and
+/// refuses oversized bodies before the wire (issue #7).
 pub async fn chat_once(
     http: &reqwest::Client,
     base_url: &str,
+    api_key: Option<&str>,
     messages: serde_json::Value,
     tools: Option<&[serde_json::Value]>,
     max_tokens: u32,
 ) -> FleetResult<serde_json::Value> {
+    rate_limit().await;
     let body = build_chat_body(messages, tools, max_tokens);
-    let resp = http
+    let serialized = serde_json::to_vec(&body).map_err(|e| FleetError::Network(e.to_string()))?;
+    check_body_size(serialized.len())?;
+    let mut req = http
         .post(format!("{base_url}/chat/completions"))
-        .json(&body)
+        .body(serialized)
+        .header("content-type", "application/json");
+    if let Some(k) = api_key {
+        req = req.bearer_auth(k);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| FleetError::Network(e.to_string()))?;
@@ -615,19 +705,58 @@ mod tests {
 
     #[test]
     fn server_args_shape_text_vs_vision() {
-        let args = server_args(&PathBuf::from("/m/a.gguf"), None, 8752);
+        let key = "sess-abc123";
+        let args = server_args(&PathBuf::from("/m/a.gguf"), None, 8752, key);
         let joined = args.join(" ");
         assert!(joined.contains("-m /m/a.gguf"));
         assert!(joined.contains("--port 8752"));
         assert!(joined.contains("--host 127.0.0.1"));
+        assert!(joined.contains("--api-key sess-abc123"));
         assert!(joined.contains("--jinja"));
         assert!(joined.contains("--no-webui"));
         assert!(joined.contains("-ngl 0"));
         assert!(!joined.contains("--mmproj"));
+        assert!(!joined.contains("0.0.0.0"), "never bind to all interfaces");
 
-        let vargs = server_args(&PathBuf::from("/m/v.gguf"), Some(&PathBuf::from("/m/mm.gguf")), 8753);
+        let vargs = server_args(&PathBuf::from("/m/v.gguf"), Some(&PathBuf::from("/m/mm.gguf")), 8753, key);
         let vjoined = vargs.join(" ");
         assert!(vjoined.contains("--mmproj /m/mm.gguf"));
+        assert!(vjoined.contains("--api-key sess-abc123"));
+    }
+
+    #[test]
+    fn api_key_is_64_hex_chars_and_unique_per_call() {
+        let a = generate_api_key();
+        let b = generate_api_key();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b, "two sessions must never share a token");
+    }
+
+    #[test]
+    fn body_size_cap_rejects_oversized_and_allows_normal() {
+        assert!(check_body_size(0).is_ok());
+        assert!(check_body_size(MAX_CHAT_BODY_BYTES).is_ok());
+        match check_body_size(MAX_CHAT_BODY_BYTES + 1) {
+            Err(FleetError::BodyTooLarge { bytes, max }) => {
+                assert_eq!(bytes, MAX_CHAT_BODY_BYTES + 1);
+                assert_eq!(max, MAX_CHAT_BODY_BYTES);
+            }
+            other => panic!("expected BodyTooLarge, got {other:?}"),
+        }
+        // a realistic max_tokens body with a large message is well under
+        let big = build_chat_body(serde_json::json!([{"role":"user","content":"x".repeat(500_000)}]), None, 16);
+        let n = serde_json::to_vec(&big).unwrap().len();
+        assert!(check_body_size(n).is_ok(), "500 KB message = {n} bytes must pass");
+    }
+
+    #[tokio::test]
+    async fn rate_limit_admits_first_request_without_deadlock() {
+        let started = std::time::Instant::now();
+        rate_limit().await;
+        rate_limit().await;
+        rate_limit().await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "bucket must not stall");
     }
 
     #[test]
@@ -714,7 +843,7 @@ mod tests {
     #[tokio::test]
     async fn health_times_out_cleanly_on_closed_port() {
         let http = reqwest::Client::new();
-        let r = wait_healthy(&http, "http://127.0.0.1:1/v1", std::time::Duration::from_millis(700)).await;
+        let r = wait_healthy(&http, "http://127.0.0.1:1/v1", std::time::Duration::from_millis(700), None).await;
         assert!(r.is_err(), "nothing listens on :1");
     }
 }

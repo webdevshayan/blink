@@ -56,7 +56,11 @@ async fn build_planner(app: &AppHandle, settings: &Settings) -> Result<Box<dyn P
                 // tools model missing but decision downloaded → still plan
                 Err(_) => crate::offline::ensure_role(app, blink_local::FleetRole::Decision).await?,
             };
-            Ok(Box::new(blink_llm::CloudPlanner::compatible(url, "", "local")))
+            Ok(Box::new(blink_llm::CloudPlanner::compatible(
+                url,
+                crate::offline::fleet_api_key(app)?,
+                "local",
+            )))
         }
         _ => {
             let key = blink_models::load_key(blink_models::KeySlot::OpenRouter)
@@ -79,7 +83,7 @@ async fn build_grounder(app: &AppHandle, settings: &Settings) -> Result<Box<dyn 
             let _ = crate::offline::ensure_role(app, blink_local::FleetRole::Vision).await;
             Ok(Box::new(blink_llm::CloudPlanner::compatible(
                 blink_local::base_url_for(blink_local::FleetRole::Vision),
-                "",
+                crate::offline::fleet_api_key(app)?,
                 "local",
             )))
         }

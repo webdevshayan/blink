@@ -455,6 +455,7 @@ async fn chat_send(
             blink_local::FleetRole::Decision
         };
         let url = offline::ensure_role(&app, role).await?;
+        let fleet_key = offline::fleet_api_key(&app)?;
         let mut msgs = vec![json!({"role": "system", "content": "You are Blink's assistant — concise, friendly, practical. Answer briefly."})];
         if with_screen {
             let frame = state.last_frame.lock().unwrap().clone();
@@ -472,7 +473,7 @@ async fn chat_send(
             msgs.push(json!({"role": "user", "content": message}));
         }
         let http = reqwest::Client::new();
-        let msg = blink_local::chat_once(&http, &url, serde_json::Value::Array(msgs), None, 512)
+        let msg = blink_local::chat_once(&http, &url, Some(&fleet_key), serde_json::Value::Array(msgs), None, 512)
             .await
             .map_err(|e| e.to_string())?;
         return Ok(msg.get("content").and_then(|c| c.as_str()).unwrap_or("(empty reply)").to_string());
