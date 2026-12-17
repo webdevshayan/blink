@@ -36,14 +36,20 @@ jobs:
           # bin/whisper/ keeps its own ggml dlls — never mixed with the
           # llama.cpp engine's dlls in bin/ (version collision hazard).
           git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp
+          # WHISPER_BUILD_EXAMPLES must stay ON: the whisper-server target is
+          # defined under examples/ and disappears entirely when EXAMPLES=OFF
+          # (v0.6.0 first run built only src targets and shipped no server).
           cmake -S whisper.cpp -B whisper-build -A x64 `
-            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF `
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON `
             -DWHISPER_BUILD_SERVER=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON
-          cmake --build whisper-build --config Release --parallel
+          # build ONLY the server target + its deps (no cli/stream/talk clutter)
+          cmake --build whisper-build --config Release --target whisper-server
+          if ($LASTEXITCODE -ne 0) { throw "whisper-server build failed ($LASTEXITCODE)" }
           New-Item -ItemType Directory -Force src-tauri/bin/whisper | Out-Null
           Copy-Item whisper-build/bin/Release/whisper-server.exe src-tauri/bin/whisper/
           Copy-Item whisper-build/bin/Release/*.dll src-tauri/bin/whisper/
           if (-not (Test-Path src-tauri/bin/whisper/whisper-server.exe)) { throw "whisper-server.exe missing after build" }
+          if (-not (Test-Path src-tauri/bin/whisper/whisper.dll)) { throw "whisper.dll missing after build" }
           "whisper files: $((Get-ChildItem src-tauri/bin/whisper).Count)"
       - name: Bundle the whole local fleet + the whisper model (ZERO download step for the user)
         shell: pwsh
