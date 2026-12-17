@@ -22,6 +22,12 @@ jobs:
           Copy-Item engine/* src-tauri/bin/ -Force
           if (-not (Test-Path src-tauri/bin/llama-server.exe)) { throw "llama-server.exe missing after extract" }
           "engine files: $((Get-ChildItem src-tauri/bin).Count)"
+      - name: Placeholders for bundled-resource globs (tauri-build validates resources/* at compile time; release CI fills them with real files)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/bin/whisper, src-tauri/models | Out-Null
+          "placeholder" | Out-File -Encoding ascii src-tauri/bin/whisper/placeholder.txt
+          "placeholder" | Out-File -Encoding ascii src-tauri/models/placeholder.txt
       - name: Check agent-core (all targets incl tests)
         run: cargo check -p agent-core --all-targets
       - name: Check full workspace (Tauri app)

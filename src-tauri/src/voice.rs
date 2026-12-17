@@ -9,7 +9,7 @@
 use blink_asr::{AsrEvent, CloudAsr, Segmenter};
 use blink_audio::{AudioFrame, PcmRing, Vad, VadConfig};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -25,6 +25,8 @@ pub struct VoiceState {
     pub ptt_armed: Arc<AtomicBool>,
     pub always_on: Arc<AtomicBool>,
     pub active: AtomicBool,
+    /// live mic level for the orb's audio lane: RMS × 1000, 0..=1000
+    pub level: Arc<AtomicU32>,
 }
 
 impl Default for VoiceState {
@@ -35,18 +37,29 @@ impl Default for VoiceState {
             ptt_armed: Arc::new(AtomicBool::new(false)),
             always_on: Arc::new(AtomicBool::new(false)),
             active: AtomicBool::new(false),
+            level: Arc::new(AtomicU32::new(0)),
         }
     }
 }
 
-fn asr_from_settings() -> Result<CloudAsr, String> {
+/// ASR provider: the bundled local whisper server first (zero setup — the
+/// user never installs a model), cloud BYOK as the fallback when the
+/// bundled engine is not present.
+async fn asr_provider(app: &AppHandle) -> Result<Box<dyn blink_asr::StreamingAsr>, String> {
+    if let Ok(url) = crate::asr::ensure_local(app).await {
+        return Ok(Box::new(blink_asr::LocalWhisper::new(url)));
+    }
+    Ok(Box::new(asr_cloud()?))
+}
+
+fn asr_cloud() -> Result<CloudAsr, String> {
     let s = Settings::load();
     let from_slot = |slot: KeySlot| blink_models::load_key(slot).map_err(|e| e.to_string());
     let key = match from_slot(KeySlot::Asr)? {
         Some(k) => Some(k),
         None => from_slot(KeySlot::OpenRouter)?,
     };
-    let key = key.ok_or("Add an ASR key (Settings → BYOK → ASR) or reuse your OpenRouter key.")?;
+    let key = key.ok_or("No local ASR bundled and no ASR key set — install the full Blink build (bundled whisper) or add an ASR key.")?;
     Ok(CloudAsr::new(&s.asr_base_url, key, &s.asr_model))
 }
 
@@ -72,12 +85,20 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
             let ring = Arc::clone(&app_cap.state::<VoiceState>().ring);
             let ptt_armed = app_cap.state::<VoiceState>().ptt_armed.clone();
             let ptt_ring = Arc::clone(&app_cap.state::<VoiceState>().ptt_ring);
+            let level1000 = Arc::clone(&app_cap.state::<VoiceState>().level);
             let down = move |samples: &[f32]| -> Vec<i16> {
+                // BUGFIX (v0.6.0): this loop used to index `samples[i * channels]`
+                // while iterating `i < samples.len()` — for any multi-channel mic
+                // the index ran past the end and panicked with
+                // "range start index 966 out of range for slice of length 960".
+                // Iterate FRAMES (samples.len() / channels), never raw samples.
+                let channels = channels.max(1);
+                let frames = samples.len() / channels;
                 let step = (in_rate as f32 / 16000.0).max(1.0);
-                let mut out = Vec::with_capacity(samples.len() / channels);
+                let mut out = Vec::with_capacity(frames + 1);
                 let mut i = 0.0f32;
-                while (i as usize) < samples.len() {
-                    let s = samples[i as usize * channels..].first().copied().unwrap_or(0.0);
+                while (i as usize) < frames {
+                    let s = samples[i as usize * channels];
                     out.push((s.clamp(-1.0, 1.0) * 32767.0) as i16);
                     i += step;
                 }
@@ -89,6 +110,14 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
                     &cfg.into(),
                     move |data: &[f32], _: &_| {
                         let mono = down(data);
+                        // live meter for the orb's audio lane (RMS of the chunk)
+                        if !mono.is_empty() {
+                            let rms = (mono.iter().map(|&s| (s as f32 / 32768.0)).map(|s| s * s)
+                                .sum::<f32>() / mono.len() as f32)
+                                .sqrt();
+                            let lvl = ((rms * 1000.0).min(1000.0).max(0.0)) as u32;
+                            level1000.store(lvl, Ordering::Relaxed);
+                        }
                         ring.lock().unwrap().push(&mono);
                         if ptt_armed.load(Ordering::SeqCst) {
                             ptt_ring.lock().unwrap().push(&mono);
@@ -114,10 +143,17 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
         std::thread::spawn(move || {
             let vad = Mutex::new(Vad::new(VadConfig::default()));
             let seg = Mutex::new(Segmenter::new(16000));
+            let mut meter_tick: u32 = 0;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(16));
                 if !app_work.state::<VoiceState>().active.load(Ordering::SeqCst) {
                     break;
+                }
+                // live audio lane: ~5 events/s while the mic lane is up
+                meter_tick = meter_tick.wrapping_add(1);
+                if meter_tick % 12 == 0 {
+                    let lvl = app_work.state::<VoiceState>().level.load(Ordering::Relaxed);
+                    let _ = app_work.emit("blink://event", json!({"kind": "voice-meter", "level": lvl}));
                 }
                 if !app_work.state::<VoiceState>().always_on.load(Ordering::SeqCst) {
                     continue; // push-to-talk mode handles its own drain
@@ -155,16 +191,18 @@ pub fn ptt_release(app: &AppHandle) {
     }
     let app2 = app.clone();
     std::thread::spawn(move || {
-        let asr = match asr_from_settings() {
+        let rt = match tokio::runtime::Builder::new_current_thread().build() {
+            Ok(rt) => rt,
+            Err(_) => return,
+        };
+        // resolve the provider inside the rt — the local whisper server may
+        // need to spawn first (bundled, zero setup)
+        let asr = match rt.block_on(asr_provider(&app2)) {
             Ok(a) => a,
             Err(e) => {
                 let _ = app2.emit("blink://event", json!({"kind": "asr-error", "label": e}));
                 return;
             }
-        };
-        let rt = match tokio::runtime::Builder::new_current_thread().build() {
-            Ok(rt) => rt,
-            Err(_) => return,
         };
         match rt.block_on(asr.transcribe(&pcm, 16000)) {
             Ok(text) if !text.trim().is_empty() => {
@@ -195,22 +233,20 @@ fn process_chunk(app: &AppHandle, vad: &Mutex<Vad>, seg: &Mutex<Segmenter>, chun
             let _ = seg.on_vad(ev, slice, |_, _| Ok(String::new()));
             continue;
         }
-        // boundary: transcribe the whole utterance buffer (no network here
-        // unless we have a provider — one blocking call on the worker thread)
-        if let Ok(asr) = asr_from_settings() {
-            let rt = match tokio::runtime::Builder::new_current_thread().build() {
-                Ok(rt) => rt,
-                Err(_) => return,
-            };
-            let out = seg.on_vad(ev, slice, |pcm, rate| {
-                rt.block_on(asr.transcribe(&pcm, rate))
-            });
-            for a_ev in out {
-                emit_asr(app, a_ev);
+        // boundary: transcribe the whole utterance buffer (local whisper —
+        // bundled — or cloud BYOK; one blocking call on the worker thread)
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() {
+            if let Ok(asr) = rt.block_on(asr_provider(app)) {
+                let out = seg.on_vad(ev, slice, |pcm, rate| {
+                    rt.block_on(asr.transcribe(&pcm, rate))
+                });
+                for a_ev in out {
+                    emit_asr(app, a_ev);
+                }
+            } else {
+                // no provider available: still reset the segmenter on boundaries
+                let _ = seg.on_vad(ev, slice, |_, _| Ok(String::new()));
             }
-        } else {
-            // no provider configured: still reset the segmenter on boundaries
-            let _ = seg.on_vad(ev, slice, |_, _| Ok(String::new()));
         }
     }
 }
