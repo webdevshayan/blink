@@ -130,6 +130,7 @@ pub fn tools_schema() -> Vec<Value> {
         json!({"type":"function","function":{"name":"vlm_click","description":"Ground and click a UI element by description using the vision model (canvas/image-only controls)","parameters":point(json!({"description":{"type":"string"}}))}}),
         json!({"type":"function","function":{"name":"annotate","description":"Draw an annotation over the screen","parameters":point(json!({}))}}),
         json!({"type":"function","function":{"name":"orb_move","description":"Move the Orb (visual only)","parameters":point(json!({"x":{"type":"number"},"y":{"type":"number"}}))}}),
+        json!({"type":"function","function":{"name":"orb_click","description":"Move the Orb to a point and pulse-click it (visual-only indication; the real click still comes from uia/ocr/vlm actions)","parameters":point(json!({"x":{"type":"number"},"y":{"type":"number"}}))}}),
         json!({"type":"function","function":{"name":"orb_state","description":"Set the Orb state","parameters":point(json!({"state":{"type":"string","enum":["idle","listening","thinking","acting","blocked","error"]}}))}}),
         json!({"type":"function","function":{"name":"orb_park","description":"Park the Orb at its home position","parameters":point(json!({}))}}),
         json!({"type":"function","function":{"name":"done","description":"Declare the goal complete with a one-line summary","parameters":point(json!({"summary":{"type":"string"}}))}}),
@@ -454,7 +455,7 @@ mod tests {
         let names: Vec<String> = tools_schema().iter()
             .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str).map(String::from))
             .collect();
-        for required in ["open_app", "focus_window", "launch_url", "uia_invoke", "uia_toggle", "uia_value", "uia_scroll", "ocr_click", "vlm_click", "orb_move", "orb_state", "orb_park", "done"] {
+        for required in ["open_app", "focus_window", "launch_url", "uia_invoke", "uia_toggle", "uia_value", "uia_scroll", "ocr_click", "vlm_click", "annotate", "orb_move", "orb_click", "orb_state", "orb_park", "done"] {
             assert!(names.contains(&required.into()), "missing {required} in schema");
         }
     }
