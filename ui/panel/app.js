@@ -34,6 +34,8 @@ function addLine(kind, text) {
   li.className = kind;
   li.textContent = text;
   ul.appendChild(li);
+  // cap the DOM: unbounded transcript nodes were a slow memory leak
+  while (ul.children.length > 120) ul.removeChild(ul.firstChild);
   ul.scrollTop = ul.scrollHeight;
 }
 
@@ -43,6 +45,7 @@ function addChat(kind, text) {
   li.className = kind;
   li.textContent = text;
   ul.appendChild(li);
+  while (ul.children.length > 120) ul.removeChild(ul.firstChild);
   ul.scrollTop = ul.scrollHeight;
 }
 
@@ -52,6 +55,7 @@ function addAsr(kind, text) {
   li.className = kind;
   li.textContent = text;
   ul.appendChild(li);
+  while (ul.children.length > 120) ul.removeChild(ul.firstChild);
   ul.scrollTop = ul.scrollHeight;
 }
 
@@ -75,6 +79,11 @@ for (const [tabId, viewId] of TABS) {
     for (const [, v] of TABS) $(v).hidden = v !== viewId;
   });
 }
+
+// dedicated Settings desktop app (its own window, not a panel tab)
+$("openSettingsApp").addEventListener("click", async () => {
+  try { await invoke("settings_open"); } catch (e) { addLine("err", String(e)); }
+});
 
 // ---- settings ----
 $("apiKey").value = LS.key;

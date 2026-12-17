@@ -11,23 +11,19 @@ use agent_core::screen::ScreenSource;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WebviewWindow};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub struct AppShared {
     pub session: Mutex<Option<RunHandle>>,
-    pub last_frame: Mutex<Option<String>>,
     pub scale: Mutex<f64>,
-    /// orb rect in physical px (published by the overlay for hover hit-testing)
-    pub orb_rect: Mutex<(i32, i32, i32)>,
 }
 
 impl Default for AppShared {
     fn default() -> Self {
         Self {
             session: Mutex::new(None),
-            last_frame: Mutex::new(None),
             scale: Mutex::new(1.0),
-            orb_rect: Mutex::new((0, 0, 0)),
         }
     }
 }
@@ -66,13 +62,30 @@ fn primary_monitor() -> (u32, u32, i32, i32, f64) {
     }
 }
 
-fn ensure_overlay(app: &AppHandle) -> Result<(), String> {
-    if let Some(_w) = app.get_webview_window("overlay") {
-        return Ok(());
+/// The Orb: its own tiny always-on-top window (NOT a full-screen overlay —
+/// the full-screen transparent webview was the v0.4.x memory hog: WebView2
+/// kept compositing the whole screen every frame and the panel starved).
+/// One small window ≈ 160×160 px, CSS-only glow (compositor-only, no RAF).
+fn ensure_orb(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window("orb") {
+        return Ok(w);
     }
-    let (mw, mh, mox, moy, msc) = primary_monitor();
-    let w = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay/index.html".into()))
-        .title("Blink overlay")
+    let s = settings::Settings::load();
+    // window is larger than the orb itself: room for the bloom + context menu
+    let size = (s.orb_size_px.max(44.0) + 96.0).clamp(140.0, 220.0);
+    let (mw, mh, _, _, msc) = primary_monitor();
+    let x = if s.orb_x > 0.0 {
+        (s.orb_x / msc).min((mw as f64 - size).max(0.0)).max(0.0)
+    } else {
+        (mw as f64 - size - 30.0).max(0.0)
+    };
+    let y = if s.orb_y > 0.0 {
+        (s.orb_y / msc).min((mh as f64 - size).max(0.0)).max(0.0)
+    } else {
+        (mh as f64 - size - 30.0).max(0.0)
+    };
+    WebviewWindowBuilder::new(app, "orb", WebviewUrl::App("orb/index.html".into()))
+        .title("Blink orb")
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -80,12 +93,116 @@ fn ensure_overlay(app: &AppHandle) -> Result<(), String> {
         .resizable(false)
         .focused(false)
         .shadow(false)
-        .position(mox as f64, moy as f64)
-        .inner_size(mw as f64 / msc, mh as f64 / msc)
+        .position(x, y)
+        .inner_size(size, size)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// The Settings desktop app: a real, decorated window (not a panel tab).
+fn ensure_settings(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings/index.html".into()))
+        .title("Blink Settings")
+        .inner_size(600.0, 760.0)
+        .min_inner_size(480.0, 560.0)
+        .resizable(true)
         .build()
         .map_err(|e| e.to_string())?;
-    let _ = w.set_ignore_cursor_events(true);
     Ok(())
+}
+
+fn panel_open_in(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("panel") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn orb_show_in(app: &AppHandle) {
+    if settings::Settings::load().orb_visible {
+        match ensure_orb(app) {
+            Ok(w) => {
+                let _ = w.show();
+            }
+            Err(e) => boot::log(&format!("orb show failed: {e}")),
+        }
+    }
+}
+
+fn orb_hide_in(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("orb") {
+        let _ = w.hide();
+    }
+}
+
+fn orb_toggle_in(app: &AppHandle) {
+    match app.get_webview_window("orb") {
+        Some(w) => {
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.hide();
+            } else {
+                orb_show_in(app);
+            }
+        }
+        None => orb_show_in(app),
+    }
+}
+
+/// (Re)register the global hotkeys from settings. Safe to call any time —
+/// unregisters everything first, then registers what is configured.
+fn register_hotkeys(app: &AppHandle) {
+    let gm = app.global_shortcut();
+    let _ = gm.unregister_all();
+    let s = settings::Settings::load();
+    let orb_hk = s.hotkey_orb.trim().to_string();
+    if !orb_hk.is_empty() {
+        match orb_hk.parse::<Shortcut>() {
+            Ok(sc) => {
+                let res = gm.on_shortcut(sc, |app, _sc, event| {
+                    if event.state == ShortcutState::Pressed {
+                        orb_toggle_in(app);
+                    }
+                });
+                if let Err(e) = res {
+                    boot::log(&format!("hotkey '{orb_hk}' failed: {e}"));
+                }
+            }
+            Err(e) => boot::log(&format!("bad orb hotkey '{orb_hk}': {e}")),
+        }
+    }
+    let panel_hk = s.hotkey_panel.trim().to_string();
+    if !panel_hk.is_empty() {
+        match panel_hk.parse::<Shortcut>() {
+            Ok(sc) => {
+                let res = gm.on_shortcut(sc, |app, _sc, event| {
+                    if event.state == ShortcutState::Pressed {
+                        if let Some(w) = app.get_webview_window("panel") {
+                            let visible = w.is_visible().unwrap_or(false);
+                            let focused = w.is_focused().unwrap_or(false);
+                            if visible && focused {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                });
+                if let Err(e) = res {
+                    boot::log(&format!("hotkey '{panel_hk}' failed: {e}"));
+                }
+            }
+            Err(e) => boot::log(&format!("bad panel hotkey '{panel_hk}': {e}")),
+        }
+    }
 }
 
 // ---------------- visual autopilot (agent-core cloud loop) ----------------
@@ -116,7 +233,6 @@ async fn start_agent(
         }
     }
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    ensure_overlay(&app)?;
 
     let step_delay = match speed.as_deref().unwrap_or("normal") {
         "fastest" => 350u64,
@@ -161,23 +277,10 @@ async fn start_agent(
     };
 
     let app_end = app.clone();
-    let app_for_runner = app.clone();
     tauri::async_runtime::spawn(async move {
         let screen_actor = screen_impl::ScreenActor::spawn(frame_cache.clone());
         let screen: Arc<dyn ScreenSource> = Arc::new(screen_actor);
         let sink: Arc<dyn agent_core::screen::ActionSink> = Arc::new(screen_impl::SinkActor::spawn());
-        let app_mirror = app_for_runner.clone();
-        let mirror_cache = frame_cache.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                if let Some(b64) = mirror_cache.lock().unwrap().clone() {
-                    if let Some(st) = app_mirror.try_state::<AppShared>() {
-                        *st.last_frame.lock().unwrap() = Some(b64);
-                    }
-                }
-            }
-        });
         let res = run_with_openrouter(cfg, screen, sink, handle2, hooks).await;
         let label = match &res {
             Ok(s) => s.clone(),
@@ -289,11 +392,14 @@ async fn settings_get() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn settings_set(settings: serde_json::Value) -> Result<(), String> {
+async fn settings_set(app: AppHandle, settings: serde_json::Value) -> Result<(), String> {
     let mut s = settings::Settings::load();
     let patch: settings::Settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
     s = patch;
-    s.save()
+    s.save()?;
+    // hotkeys may have changed — re-register them (unregisters all first)
+    register_hotkeys(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -377,26 +483,90 @@ async fn model_pull(app: AppHandle, id: String) -> Result<(), String> {
 
 // ---------------- orb ----------------
 
-/// Overlay publishes the orb's physical-px rect so the watcher can toggle
-/// click-through when the cursor hovers it (the Orb is the only
-/// hit-testable element on the overlay, §6).
+/// Left-press on the orb: start the OS drag loop. When it returns, decide
+/// click-vs-drag: unchanged position = click → open the panel; either way
+/// persist the resting position (physical px).
 #[tauri::command]
-async fn orb_rect(state: SharedState<'_>, x: i32, y: i32, size: i32) -> Result<(), String> {
-    *state.orb_rect.lock().unwrap() = (x, y, size);
+async fn orb_press(app: AppHandle) -> Result<(), String> {
+    let Some(w) = app.get_webview_window("orb") else {
+        return Ok(());
+    };
+    let before = w.outer_position().map_err(|e| e.to_string())?;
+    w.start_dragging().map_err(|e| e.to_string())?;
+    let after = w.outer_position().unwrap_or(before);
+    if after == before {
+        panel_open_in(&app);
+    }
+    let mut s = settings::Settings::load();
+    s.orb_x = after.x as f64;
+    s.orb_y = after.y as f64;
+    let _ = s.save();
     Ok(())
 }
 
-/// Overlay drag/throw finished → persist the orb's resting position.
 #[tauri::command]
-async fn orb_settle(app: AppHandle, x: f64, y: f64, resting: bool) -> Result<(), String> {
-    let mut s = settings::Settings::load();
-    s.orb_x = x;
-    s.orb_y = y;
-    let _ = s.save();
-    let _ = app.emit(
-        "blink://event",
-        json!({"kind": "orb", "state": if resting { "idle" } else { "acting" }, "x": x, "y": y}),
-    );
+async fn orb_toggle(app: AppHandle) -> Result<(), String> {
+    orb_toggle_in(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn orb_hide(app: AppHandle) -> Result<(), String> {
+    orb_hide_in(&app);
+    Ok(())
+}
+
+/// Apply a visibility change from the Settings app (show if `visible`).
+#[tauri::command]
+async fn orb_apply_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    if visible {
+        orb_show_in(&app);
+    } else {
+        orb_hide_in(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn orb_resize(app: AppHandle, size_px: f64) -> Result<(), String> {
+    let Some(w) = app.get_webview_window("orb") else {
+        return Ok(());
+    };
+    let win = (size_px.max(44.0) + 96.0).clamp(140.0, 220.0);
+    let _ = w.set_size(tauri::LogicalSize::new(win, win));
+    Ok(())
+}
+
+#[tauri::command]
+async fn settings_open(app: AppHandle) -> Result<(), String> {
+    ensure_settings(&app)
+}
+
+#[tauri::command]
+async fn panel_open(app: AppHandle) -> Result<(), String> {
+    panel_open_in(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_quit(app: AppHandle) -> Result<(), String> {
+    app.exit(0);
+    Ok(())
+}
+
+/// Reveal the folder holding the boot log in the OS file manager.
+#[tauri::command]
+async fn open_log_dir() -> Result<(), String> {
+    let path = boot::log_path();
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
+    #[cfg(target_os = "windows")]
+    let opener = "explorer";
+    #[cfg(not(target_os = "windows"))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -440,7 +610,6 @@ async fn openrouter_models(key: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn chat_send(
     app: AppHandle,
-    state: SharedState<'_>,
     key: String,
     model: String,
     message: String,
@@ -458,7 +627,8 @@ async fn chat_send(
         let fleet_key = offline::fleet_api_key(&app)?;
         let mut msgs = vec![json!({"role": "system", "content": "You are Blink's assistant — concise, friendly, practical. Answer briefly."})];
         if with_screen {
-            let frame = state.last_frame.lock().unwrap().clone();
+            // capture on demand: no background capture loop is running
+            let frame = screen_impl::capture_now().ok().map(|f| f.jpeg_b64);
             match frame {
                 Some(b64) => msgs.push(json!({
                     "role": "user",
@@ -484,7 +654,8 @@ async fn chat_send(
     let or = OpenRouter::new(key.trim());
     let mut msgs = vec![json!({"role": "system", "content": "You are Blink's assistant — concise, friendly, practical."})];
     if with_screen {
-        let frame = state.last_frame.lock().unwrap().clone();
+        // capture on demand: no background capture loop is running
+        let frame = screen_impl::capture_now().ok().map(|f| f.jpeg_b64);
         match frame {
             Some(b64) => msgs.push(json!({
                 "role": "user",
@@ -512,6 +683,7 @@ pub fn run() {
         .manage(pipeline::PipelineState::default())
         .manage(voice::VoiceState::default())
         .manage(offline::OfflineState::default())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             start_agent,
             stop_agent,
@@ -540,8 +712,15 @@ pub fn run() {
             offline::offline_delete,
             offline::offline_test,
             offline::offline_stop_all,
-            orb_rect,
-            orb_settle
+            orb_press,
+            orb_toggle,
+            orb_hide,
+            orb_resize,
+            orb_apply_visible,
+            settings_open,
+            panel_open,
+            app_quit,
+            open_log_dir
         ])
         .setup(|app| {
             // resolve the bundled offline engine once: env → resource dir → PATH
@@ -566,20 +745,19 @@ pub fn run() {
                 return Err(Box::new(e));
             }
             boot::log("setup: panel window ok");
-            let overlay = ensure_overlay(app.handle());
-            if let Err(e) = &overlay {
-                boot::log(&format!("setup: overlay skipped: {e}"));
-            } else {
-                boot::log("setup: overlay ok");
-            }
             pipeline::spawn_interrupt_watcher(app.handle().clone());
-            // MUST be a background thread — a blocking loop here never
-            // returns, the event loop never starts, and the app shows
-            // nothing (the v0.3.0-and-below silent-launch bug).
-            let orb_app = app.handle().clone();
-            std::thread::Builder::new()
-                .name("orb-hover-watcher".into())
-                .spawn(move || spawn_orb_hover_watcher(orb_app))?;
+            // panel + orb + settings windows; hotkeys from settings
+            boot::log("setup: registering hotkeys");
+            register_hotkeys(app.handle());
+            let visible = settings::Settings::load().orb_visible;
+            if visible {
+                boot::log("setup: creating orb window");
+                if let Err(e) = ensure_orb(app.handle()) {
+                    boot::log(&format!("setup: orb skipped: {e}"));
+                } else {
+                    boot::log("setup: orb ok");
+                }
+            }
             boot::log("setup: complete");
             Ok(())
         })
@@ -606,26 +784,4 @@ pub fn run() {
         }
     });
     boot::log("run: event loop ended");
-}
-
-/// Orb hover watcher (§6.5): the overlay is click-through everywhere except
-/// over the Orb itself — the cursor is polled and click-through is toggled.
-fn spawn_orb_hover_watcher(app: AppHandle) {
-    let mut was_hover = false;
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        let Some(window) = app.get_webview_window("overlay") else { continue };
-        let rect = *app.state::<AppShared>().orb_rect.lock().unwrap();
-        let (ox, oy, osz) = rect;
-        let cursor = screen_impl::current_cursor();
-        let hover = osz > 0
-            && cursor.0 >= ox
-            && cursor.0 <= ox + osz
-            && cursor.1 >= oy
-            && cursor.1 <= oy + osz;
-        if hover != was_hover {
-            was_hover = hover;
-            let _ = window.set_ignore_cursor_events(!hover);
-        }
-    }
 }

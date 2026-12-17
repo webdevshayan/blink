@@ -23,10 +23,11 @@ Safety judge (reversible / irreversible / dangerous — heuristic + local Tev; g
         ↓
 Execution ladder: UIA → OCR → VLM → raw   (+ verification loop)
         ↓
-The Blink Orb + annotation overlay (what you see)
+The Blink Orb (what you see)
 ```
 
 ### The Blink Orb
+The Orb is the agent's body on your desktop: a small, always-on-top glowing orb window (Skydive-style, pure-CSS bloom — no render loops, ~0 idle CPU). It is NOT a full-screen overlay: v0.4.x's full-screen transparent webview was the memory hog (WebView2 re-composited the whole screen every frame and the panel starved → GBs of RAM, "Not Responding"). v0.5 makes the Orb its own tiny window: drag it anywhere (it stays), **click it to open the panel**, right-click for the menu (panel / settings / hide / quit), and toggle it instantly with the **global hotkey** (default `Alt+Space`, configurable). It has six states (idle, listening, thinking, acting, blocked, error) and remembers its position across restarts.
 
 The Orb is the agent's body on your desktop: a draggable puck above every window. Drag it anywhere and it stays; **throw it** and it slides with real momentum, decelerates with friction (0.92/frame), and bounces off screen edges (restitution 0.55) until it comes to rest — thresholds are all tunable in `settings.json`. It has six states (idle, listening, thinking, acting, blocked, error), is the origin of every annotation, and **yields the instant you touch it**. It remembers its position across restarts. The overlay is click-through everywhere except the Orb itself.
 
@@ -59,9 +60,10 @@ crates/
   blink-annotate     # annotation wire schema (circle, rect, arrow, line, highlight, text, freehand, laser, clear)
   blink-overlay      # orb physics, annotation store
 agent-core           # cloud visual autopilot (BYOK free vision models) — the "watch it click" mode
-src-tauri            # Tauri 2 shell: pipeline runner, voice lane, gates, model manager, orb hover watcher
+src-tauri            # Tauri 2 shell: pipeline runner, voice lane, gates, model manager, global hotkeys, orb + settings windows
 ui/panel             # 5-tab control surface: Session, Voice, Models, Chat, Settings
-ui/overlay           # the Orb (drag/throw physics) + annotation canvas + status chip
+ui/orb               # the Orb (its own always-on-top window)
+ui/settings          # the Settings desktop app (provider/BYOK/voice/hotkeys/orb)
 ```
 
 ## Getting started (Windows 10/11 x64)
@@ -86,7 +88,7 @@ Coding standards: Rust 2021, `thiserror` for errors, no `unwrap()` in library co
 
 ## Status — v0.3.0
 
-Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, voice lane (cpal + VAD + cloud ASR), safety gates, speculative pre-warm, Orb + annotation overlay, model manager, MCP client, BYOK + keyring — and now the **offline fleet**: bundled llama.cpp engine, app-managed sub-1B specialist downloads (resumable + SHA-256 verified), role-routed planners (tools → decision fallback, vision grounding), offline chat, one-click latency self-test, fixed loopback ports, engines stopped on app exit. Loopback hardening (issues #5/#7): every fleet server binds 127.0.0.1 only AND requires a per-session 256-bit auth token (`--api-key`, regenerated every app start) — another local process that knows the ports gets 401; in-app clients also throttle through a shared 30 req/s token bucket and refuse chat bodies over 2 MB. The engine + fleet flow is live-tested end-to-end (spawn → health → chat 158 ms → correct `open_app` tool call).
+Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, voice lane (cpal + VAD + cloud ASR), safety gates, speculative pre-warm, Orb window + Settings desktop app + global hotkeys, model manager, MCP client, BYOK + keyring — and now the **offline fleet**: bundled llama.cpp engine, app-managed sub-1B specialist downloads (resumable + SHA-256 verified), role-routed planners (tools → decision fallback, vision grounding), offline chat, one-click latency self-test, fixed loopback ports, engines stopped on app exit. Loopback hardening (issues #5/#7): every fleet server binds 127.0.0.1 only AND requires a per-session 256-bit auth token (`--api-key`, regenerated every app start) — another local process that knows the ports gets 401; in-app clients also throttle through a shared 30 req/s token bucket and refuse chat bodies over 2 MB. The engine + fleet flow is live-tested end-to-end (spawn → health → chat 158 ms → correct `open_app` tool call).
 
 Roadmap: offline whisper ASR pack (voice without a key) · GPU layer auto-detect (`BLINK_FLEET_NGL`) presets · window-edge collision mode for the Orb · Excalidraw/browser MCP servers wired end-to-end · 50-task benchmark suite · macOS/Linux ports.
 

@@ -1,6 +1,6 @@
 [package]
 name = "blink"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "Blink — voice-driven agentic computer use. Fully local pipeline + BYOK cloud tier, execution ladder (UIA → OCR → VLM → raw), Orb + annotations."
@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-global-shortcut = "2"
 agent-core = { path = "../agent-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -25,18 +26,12 @@ enigo = "0.2.1"
 device_query = "2"
 xcap = "0.4"
 async-trait = { workspace = true }
-blink-annotate = { workspace = true }
-blink-overlay = { workspace = true }
-blink-orb = { workspace = true }
-blink-intent = { workspace = true }
 blink-audio = { workspace = true }
 blink-asr = { workspace = true }
 blink-llm = { workspace = true }
-blink-exec = { workspace = true }
 blink-speculator = { workspace = true }
 blink-safety = { workspace = true }
 blink-models = { workspace = true }
-blink-mcp = { workspace = true }
 blink-local = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

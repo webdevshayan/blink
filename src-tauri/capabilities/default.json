@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Blink panel and overlay windows",
-  "windows": ["panel", "overlay"],
+  "description": "Blink panel, orb and settings windows",
+  "windows": ["panel", "orb", "settings"],
   "permissions": ["core:default"]
 }

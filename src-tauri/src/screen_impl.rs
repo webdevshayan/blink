@@ -207,9 +207,8 @@ impl ScreenActor {
         let (tx, rx) = std_mpsc::channel::<oneshot::Sender<CoreResult<Frame>>>();
         let cache2 = cache.clone();
         std::thread::spawn(move || {
-            let device = device_query::DeviceState::new();
             while let Ok(ack) = rx.recv() {
-                let res = capture_screen(&device);
+                let res = capture_screen();
                 if let Ok(f) = &res {
                     *cache2.lock().unwrap() = Some(f.jpeg_b64.clone());
                 }
@@ -224,7 +223,12 @@ impl ScreenActor {
     }
 }
 
-fn capture_screen(device: &device_query::DeviceState) -> CoreResult<Frame> {
+/// One-shot capture used on demand (chat with screen): no loop, no cache held.
+pub fn capture_now() -> CoreResult<Frame> {
+    capture_screen()
+}
+
+fn capture_screen() -> CoreResult<Frame> {
     fn e2s<E: std::fmt::Display>(e: E) -> agent_core::CoreError {
         agent_core::CoreError::Agent(format!("screen capture failed: {e}"))
     }
@@ -254,7 +258,6 @@ fn capture_screen(device: &device_query::DeviceState) -> CoreResult<Frame> {
         use base64::Engine;
         base64::engine::general_purpose::STANDARD.encode(&jpeg)
     };
-    let _ = device; // cursor read by caller
     Ok(Frame {
         jpeg_b64: b64,
         img_w: target_w,

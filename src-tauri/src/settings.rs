@@ -31,6 +31,12 @@ pub struct Settings {
     pub restitution: f64,
     pub throw_threshold: f64,
     pub rest_threshold: f64,
+    /// whether the floating orb window is shown at all
+    pub orb_visible: bool,
+    /// global hotkey that shows/hides the orb (tauri accelerator syntax)
+    pub hotkey_orb: String,
+    /// global hotkey that shows/focuses the panel
+    pub hotkey_panel: String,
 }
 
 impl Default for Settings {
@@ -53,6 +59,9 @@ impl Default for Settings {
             restitution: 0.55,
             throw_threshold: 120.0,
             rest_threshold: 8.0,
+            orb_visible: true,
+            hotkey_orb: "alt+space".into(),
+            hotkey_panel: "alt+b".into(),
         }
     }
 }

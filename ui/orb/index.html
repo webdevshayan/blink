@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Blink orb</title>
+<style>
+  /* The Blink Orb — its own tiny window. NO requestAnimationFrame loops:
+     every animation below runs on the compositor (transform/opacity/box-shadow
+     via CSS keyframes), so idle CPU is ~0 and WebView2 never re-composites
+     the whole screen (the v0.4.x full-screen overlay memory bug is gone). */
+  html, body {
+    margin: 0; padding: 0; background: transparent; overflow: hidden;
+    width: 100%; height: 100%;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  :root { --orb-size: 56px; }
+
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* ---- the orb ---- */
+  #orb {
+    position: relative;
+    width: var(--orb-size); height: var(--orb-size);
+    border-radius: 50%;
+    background: radial-gradient(circle at 34% 28%,
+      #e0f2fe 0%, #7dd3fc 18%, #38bdf8 40%, #2563eb 72%, #172554 100%);
+    box-shadow:
+      0 0 14px 4px rgba(56, 189, 248, 0.55),
+      0 0 34px 12px rgba(59, 130, 246, 0.32),
+      0 0 70px 28px rgba(37, 99, 235, 0.16),
+      inset 0 -6px 14px rgba(2, 32, 71, 0.55),
+      inset 0 3px 8px rgba(224, 242, 254, 0.5);
+    cursor: grab;
+    animation: breathe 3.4s ease-in-out infinite;
+    will-change: transform;
+  }
+  #orb:active { cursor: grabbing; }
+
+  /* soft rotating petal sheen (the Skydive look) */
+  #orb::before {
+    content: "";
+    position: absolute; inset: 6%;
+    border-radius: 50%;
+    background: conic-gradient(
+      from 0deg,
+      rgba(255,255,255,0.32) 0deg,
+      rgba(255,255,255,0.02) 40deg,
+      rgba(125,211,252,0.28) 80deg,
+      rgba(255,255,255,0.02) 130deg,
+      rgba(147,197,253,0.30) 170deg,
+      rgba(255,255,255,0.02) 220deg,
+      rgba(103,232,249,0.26) 265deg,
+      rgba(255,255,255,0.02) 315deg,
+      rgba(255,255,255,0.32) 360deg);
+    filter: blur(3px);
+    opacity: 0.75;
+    animation: petals 9s linear infinite;
+  }
+  /* inner highlight dot */
+  #orb::after {
+    content: "";
+    position: absolute; left: 24%; top: 18%;
+    width: 26%; height: 20%;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.85);
+    filter: blur(4px);
+    opacity: 0.8;
+  }
+
+  @keyframes breathe {
+    0%, 100% { transform: scale(1);   filter: brightness(1); }
+    50%      { transform: scale(1.07); filter: brightness(1.22); }
+  }
+  @keyframes petals {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+
+  /* ---- states ---- */
+  #orb.listening {
+    background: radial-gradient(circle at 34% 28%,
+      #ecfeff 0%, #a5f3fc 20%, #22d3ee 45%, #0891b2 75%, #164e63 100%);
+    box-shadow:
+      0 0 16px 5px rgba(34, 211, 238, 0.6),
+      0 0 38px 14px rgba(6, 182, 212, 0.35),
+      0 0 74px 30px rgba(8, 145, 178, 0.16),
+      inset 0 -6px 14px rgba(2, 44, 60, 0.5),
+      inset 0 3px 8px rgba(236, 254, 255, 0.55);
+    animation: breathe 1.8s ease-in-out infinite;
+  }
+  #orb.thinking {
+    background: radial-gradient(circle at 34% 28%,
+      #eef2ff 0%, #c7d2fe 20%, #818cf8 45%, #4f46e5 75%, #1e1b4b 100%);
+    box-shadow:
+      0 0 16px 5px rgba(129, 140, 248, 0.6),
+      0 0 38px 14px rgba(79, 70, 229, 0.35),
+      0 0 74px 30px rgba(67, 56, 202, 0.16),
+      inset 0 -6px 14px rgba(23, 15, 60, 0.5),
+      inset 0 3px 8px rgba(238, 242, 255, 0.55);
+    animation: breathe 1.2s ease-in-out infinite;
+  }
+  #orb.thinking::before { animation-duration: 1.4s; }
+  #orb.acting {
+    background: radial-gradient(circle at 34% 28%,
+      #dbeafe 0%, #93c5fd 20%, #3b82f6 45%, #1d4ed8 75%, #172554 100%);
+    box-shadow:
+      0 0 18px 6px rgba(59, 130, 246, 0.65),
+      0 0 42px 16px rgba(37, 99, 235, 0.4),
+      0 0 80px 34px rgba(29, 78, 216, 0.2),
+      inset 0 -6px 14px rgba(10, 22, 60, 0.5),
+      inset 0 3px 8px rgba(219, 234, 254, 0.55);
+    animation: breathe 0.9s ease-in-out infinite;
+  }
+  #orb.blocked {
+    background: radial-gradient(circle at 34% 28%,
+      #fef9c3 0%, #fde047 22%, #f59e0b 50%, #b45309 78%, #451a03 100%);
+    box-shadow:
+      0 0 16px 5px rgba(245, 158, 11, 0.6),
+      0 0 40px 14px rgba(217, 119, 6, 0.32),
+      inset 0 -6px 14px rgba(64, 26, 3, 0.5),
+      inset 0 3px 8px rgba(254, 249, 195, 0.55);
+    animation: none;
+  }
+  #orb.error {
+    background: radial-gradient(circle at 34% 28%,
+      #fee2e2 0%, #fca5a5 20%, #ef4444 48%, #b91c1c 76%, #450a0a 100%);
+    box-shadow:
+      0 0 16px 5px rgba(239, 68, 68, 0.6),
+      0 0 40px 14px rgba(185, 28, 28, 0.32),
+      inset 0 -6px 14px rgba(60, 8, 8, 0.5),
+      inset 0 3px 8px rgba(254, 226, 226, 0.55);
+    animation: none;
+  }
+
+  /* tiny status label under the orb */
+  #stateLabel {
+    position: fixed; left: 50%; bottom: 6px;
+    transform: translateX(-50%);
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+    color: #bfd6ff; background: rgba(9, 14, 28, 0.85);
+    padding: 2px 10px; border-radius: 999px;
+    border: 1px solid rgba(99, 102, 241, 0.55);
+    display: none; pointer-events: none; white-space: nowrap;
+  }
+
+  /* ---- context menu ---- */
+  #menu {
+    position: fixed; top: 6px; right: 6px; z-index: 10;
+    background: rgba(11, 13, 18, 0.96);
+    border: 1px solid rgba(99, 102, 241, 0.65);
+    border-radius: 10px; padding: 4px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.6);
+    display: none; flex-direction: column; min-width: 118px;
+  }
+  #menu button {
+    background: none; border: 0; color: #e8ecf4;
+    font: 12.5px "Segoe UI", system-ui, sans-serif;
+    text-align: left; padding: 7px 10px; border-radius: 7px;
+    cursor: pointer; white-space: nowrap;
+  }
+  #menu button:hover { background: rgba(99, 102, 241, 0.25); }
+  #menu button.danger { color: #fca5a5; }
+</style>
+</head>
+<body>
+  <div id="stage"><div id="orb" title="Blink — hold to drag · click to open · right-click for menu"></div></div>
+  <div id="stateLabel"></div>
+  <div id="menu">
+    <button id="mPanel">Show panel</button>
+    <button id="mSettings">Settings…</button>
+    <button id="mHide">Hide orb</button>
+    <button id="mQuit" class="danger">Quit Blink</button>
+  </div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+
+  const orb = document.getElementById("orb");
+  const label = document.getElementById("stateLabel");
+  const menu = document.getElementById("menu");
+
+  // left-press → OS drag loop (Rust decides click-vs-drag: unchanged position
+  // = click = open the panel). This replaces the old per-frame physics loop.
+  orb.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    hideMenu();
+    invoke("orb_press").catch(() => {});
+  });
+
+  window.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    menu.style.display = "flex";
+  });
+  window.addEventListener("pointerdown", (e) => {
+    if (!menu.contains(e.target) && e.target !== orb) hideMenu();
+  });
+  function hideMenu() { menu.style.display = "none"; }
+
+  document.getElementById("mPanel").onclick = () => { hideMenu(); invoke("panel_open").catch(() => {}); };
+  document.getElementById("mSettings").onclick = () => { hideMenu(); invoke("settings_open").catch(() => {}); };
+  document.getElementById("mHide").onclick = () => { hideMenu(); invoke("orb_hide").catch(() => {}); };
+  document.getElementById("mQuit").onclick = () => { hideMenu(); invoke("app_quit").catch(() => {}); };
+
+  const STATES = ["listening", "thinking", "acting", "blocked", "error"];
+  let revertTimer = null;
+  function setOrbState(state, showLabel) {
+    for (const s of STATES) orb.classList.remove(s);
+    if (state && STATES.includes(state)) orb.classList.add(state);
+    if (showLabel && state) {
+      label.textContent = state;
+      label.style.display = "block";
+      clearTimeout(revertTimer);
+      revertTimer = setTimeout(() => (label.style.display = "none"), 1800);
+    }
+  }
+
+  listen("blink://event", (ev) => {
+    const p = ev.payload || {};
+    switch (p.kind) {
+      case "orb": setOrbState(p.state, true); break;
+      case "asr-partial":
+      case "asr-final": setOrbState("listening", true); break;
+      case "pipeline-step": setOrbState("thinking", false); break;
+      case "action": setOrbState("acting", false); break;
+      case "gate":
+      case "paused": setOrbState("blocked", true); break;
+      case "pipeline-error":
+      case "pipeline-step-failed":
+      case "stopped":
+      case "error":
+      case "asr-error":
+        setOrbState("error", true);
+        setTimeout(() => setOrbState("idle", false), 2600);
+        break;
+      case "pipeline-done":
+      case "pipeline-cancelled":
+      case "done":
+      case "answer":
+      case "yield":
+      case "resumed":
+      case "session-end":
+        setOrbState("idle", false);
+        break;
+      default: break;
+    }
+  });
+
+  // apply the saved orb size (the window itself is sized by Rust)
+  (async () => {
+    try {
+      const s = await invoke("settings_get");
+      const px = Math.max(44, Math.min(96, Number(s.orb_size_px) || 56));
+      document.documentElement.style.setProperty("--orb-size", px + "px");
+    } catch {}
+  })();
+</script>
+</body>
+</html>

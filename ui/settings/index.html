@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Blink Settings</title>
+<style>
+  :root {
+    --bg: #0b0d12; --card: #12151d; --card2: #171b26;
+    --line: #262b38; --text: #e8ecf4; --muted: #8b93a7;
+    --acc: #818cf8; --acc2: #22d3ee; --ok: #34d399; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif; font-size: 14px; }
+  body { display: flex; flex-direction: column; height: 100vh; }
+
+  header {
+    padding: 16px 20px 12px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; flex: none;
+  }
+  header .logo {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    background: radial-gradient(circle at 34% 28%, #e0f2fe, #7dd3fc 20%, #38bdf8 45%, #2563eb 80%);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; color: #0b1e3a;
+  }
+  header h1 { margin: 0; font-size: 16px; letter-spacing: 0.22em; }
+  header p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+  #toast {
+    margin-left: auto; font-size: 12px; padding: 5px 12px; border-radius: 999px;
+    background: rgba(52, 211, 153, 0.15); color: var(--ok);
+    border: 1px solid rgba(52, 211, 153, 0.4); opacity: 0; transition: opacity .25s;
+    pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+  #toast.bad { background: rgba(248, 113, 113, 0.14); color: var(--err); border-color: rgba(248,113,113,.4); }
+
+  main { flex: 1; overflow-y: auto; padding: 14px 20px 90px; }
+  section {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 12px;
+  }
+  section h2 {
+    margin: 0 0 10px; font-size: 12px; letter-spacing: 0.18em;
+    color: var(--acc); text-transform: uppercase;
+  }
+  .row { display: flex; gap: 10px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .row > label { min-width: 130px; color: var(--muted); font-size: 13px; flex: none; }
+  input[type="text"], input[type="password"], select, textarea {
+    background: var(--card2); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); padding: 8px 10px; font: 13px "Segoe UI", system-ui, sans-serif;
+    outline: none; min-width: 0;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--acc); }
+  input[type="text"], input[type="password"], select { flex: 1 1 200px; }
+  textarea { width: 100%; resize: vertical; }
+  button {
+    background: #1d2331; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 14px; font: 600 13px "Segoe UI", system-ui, sans-serif;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--acc); }
+  button.primary { background: linear-gradient(90deg, #6366f1, #22d3ee); color: #08101f; border: 0; }
+  button.mini { padding: 5px 10px; font-size: 12px; }
+  .hint { color: var(--muted); font-size: 11.5px; margin: 4px 0 0; line-height: 1.45; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #374151; flex: none; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(52,211,153,.7); }
+  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .switch input { width: 16px; height: 16px; accent-color: #6366f1; }
+  .keyrow { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+  .keyrow .name { width: 96px; flex: none; font-size: 13px; }
+  .keyrow input { flex: 1 1 160px; }
+  .kbd {
+    font-family: Consolas, monospace; font-size: 12px; background: var(--card2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; color: var(--acc2);
+  }
+  footer {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: var(--card); border-top: 1px solid var(--line);
+    padding: 10px 20px; display: flex; gap: 10px; justify-content: flex-end;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">B</div>
+    <div>
+      <h1>BLINK SETTINGS</h1>
+      <p id="verLine">desktop app · v—</p>
+    </div>
+    <div id="toast"></div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Provider</h2>
+      <div class="row">
+        <label>Planner</label>
+        <select id="provider">
+          <option value="cloud">Cloud (BYOK — OpenRouter free models)</option>
+          <option value="offline">Fully offline (bundled llama.cpp fleet)</option>
+        </select>
+      </div>
+      <div class="row" id="rowCloudModel">
+        <label>Cloud model</label>
+        <input type="text" id="cloudModel" placeholder="e.g. qwen/qwen3-vl-235b-a22b-instruct:free" />
+        <button class="mini" id="validateBtn">Validate</button>
+      </div>
+      <div class="row" id="rowLocalModel">
+        <label>Local model</label>
+        <input type="text" id="localModel" placeholder="qwen3:0.8b" />
+      </div>
+      <div class="row" id="rowOllama">
+        <label>Ollama URL</label>
+        <input type="text" id="ollamaUrl" placeholder="http://127.0.0.1:11434" />
+      </div>
+      <div class="row">
+        <label>Speed</label>
+        <select id="speed">
+          <option value="normal">Normal</option>
+          <option value="fastest">Fastest</option>
+        </select>
+      </div>
+      <p class="hint">Cloud tier uses your OpenRouter key (below). Offline tier runs the bundled sub-1B fleet — no network, no key.</p>
+    </section>
+
+    <section>
+      <h2>API keys (BYOK — stored in OS key store)</h2>
+      <div class="keyrow"><span class="dot" id="dot-openrouter"></span><span class="name">OpenRouter</span><input type="password" id="key-openrouter" placeholder="sk-or-v1-…" /><button class="mini" data-save="openrouter">Save</button><button class="mini" data-clear="openrouter">Clear</button></div>
+      <div class="keyrow"><span class="dot" id="dot-openai"></span><span class="name">OpenAI</span><input type="password" id="key-openai" placeholder="sk-…" /><button class="mini" data-save="openai">Save</button><button class="mini" data-clear="openai">Clear</button></div>
+      <div class="keyrow"><span class="dot" id="dot-anthropic"></span><span class="name">Anthropic</span><input type="password" id="key-anthropic" placeholder="sk-ant-…" /><button class="mini" data-save="anthropic">Save</button><button class="mini" data-clear="anthropic">Clear</button></div>
+      <div class="keyrow"><span class="dot" id="dot-gemini"></span><span class="name">Gemini</span><input type="password" id="key-gemini" placeholder="AI…" /><button class="mini" data-save="gemini">Save</button><button class="mini" data-clear="gemini">Clear</button></div>
+      <div class="keyrow"><span class="dot" id="dot-asr"></span><span class="name">ASR</span><input type="password" id="key-asr" placeholder="ASR key (falls back to OpenRouter)" /><button class="mini" data-save="asr">Save</button><button class="mini" data-clear="asr">Clear</button></div>
+      <p class="hint">Keys never touch settings.json — they go to Windows Credential Manager via the OS key store.</p>
+    </section>
+
+    <section>
+      <h2>Voice / ASR</h2>
+      <div class="row">
+        <label>ASR base URL</label>
+        <input type="text" id="asrBaseUrl" placeholder="https://api.groq.com/openai/v1" />
+      </div>
+      <div class="row">
+        <label>ASR model</label>
+        <input type="text" id="asrModel" placeholder="whisper-large-v3" />
+      </div>
+    </section>
+
+    <section>
+      <h2>Hotkeys (global — work anywhere)</h2>
+      <div class="row">
+        <label>Toggle orb</label>
+        <input type="text" id="hotkeyOrb" class="kbd" style="font-family:Consolas,monospace" placeholder="alt+space" />
+      </div>
+      <div class="row">
+        <label>Show / hide panel</label>
+        <input type="text" id="hotkeyPanel" style="font-family:Consolas,monospace" placeholder="alt+b" />
+      </div>
+      <p class="hint">Accelerator syntax: modifiers + key, e.g. <b>alt+space</b>, <b>ctrl+alt+b</b>, <b>alt+o</b>, <b>f9</b>. Leave empty to disable a hotkey. Applied the moment you save.</p>
+    </section>
+
+    <section>
+      <h2>Orb</h2>
+      <label class="switch row"><input type="checkbox" id="orbVisible" /> Show the floating orb</label>
+      <div class="row">
+        <label>Orb size</label>
+        <input type="range" id="orbSize" min="44" max="96" step="2" style="flex:1 1 160px" />
+        <span id="orbSizeVal" style="min-width:42px;text-align:right">56 px</span>
+      </div>
+      <div class="row">
+        <label>Position</label>
+        <button class="mini" id="resetOrbPos">Reset to corner</button>
+      </div>
+      <p class="hint">Drag the orb anywhere; it stays always-on-top. Click it to open the panel, right-click for the menu. <b>Toggle-orb hotkey</b> shows/hides it instantly.</p>
+    </section>
+
+    <section>
+      <h2>Advanced</h2>
+      <label class="lbl" style="color:var(--muted);font-size:12px">Custom instructions (prepended to every run)</label>
+      <textarea id="customInstructions" rows="3" placeholder="e.g. always confirm before opening a new browser tab"></textarea>
+      <label class="switch row" style="margin-top:8px"><input type="checkbox" id="allowDangerous" /> Allow dangerous actions without confirmation (NOT recommended)</label>
+    </section>
+
+    <section>
+      <h2>About</h2>
+      <p class="hint" id="aboutLine">Blink — voice agent · tool-first · local + BYOK.</p>
+      <div class="row">
+        <button class="mini" id="logBtn">Open log folder</button>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <button id="saveBtn" class="primary">Save settings</button>
+  </footer>
+
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { getVersion } = window.__TAURI__.app;
+  const $ = (id) => document.getElementById(id);
+  const FIELDS = ["provider","cloudModel","localModel","ollamaUrl","speed","asrBaseUrl","asrModel","hotkeyOrb","hotkeyPanel","customInstructions"];
+
+  function toast(msg, bad) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = bad ? "show bad" : "show";
+    setTimeout(() => (t.className = ""), 2200);
+  }
+
+  async function load() {
+    const s = await invoke("settings_get");
+    $("provider").value = s.provider || "cloud";
+    $("cloudModel").value = s.cloud_model || "";
+    $("localModel").value = s.local_model || "";
+    $("ollamaUrl").value = s.ollama_base_url || "";
+    $("speed").value = s.speed || "normal";
+    $("asrBaseUrl").value = s.asr_base_url || "";
+    $("asrModel").value = s.asr_model || "";
+    $("hotkeyOrb").value = s.hotkey_orb || "";
+    $("hotkeyPanel").value = s.hotkey_panel || "";
+    $("customInstructions").value = s.custom_instructions || "";
+    $("allowDangerous").checked = !!s.allow_dangerous;
+    $("orbVisible").checked = s.orb_visible !== false;
+    const px = Math.max(44, Math.min(96, Number(s.orb_size_px) || 56));
+    $("orbSize").value = px;
+    $("orbSizeVal").textContent = px + " px";
+    await refreshKeys();
+    try {
+      const v = await getVersion();
+      $("verLine").textContent = "desktop app · v" + v;
+    } catch {}
+  }
+
+  async function refreshKeys() {
+    const st = await invoke("byok_status");
+    for (const k of ["openrouter","openai","anthropic","gemini","asr"]) {
+      $("dot-" + k).className = st[k] ? "dot on" : "dot";
+      $("key-" + k).value = "";
+      $("key-" + k).placeholder = st[k] ? "•••• saved — type to replace" : "not set";
+    }
+  }
+
+  async function save() {
+    const s = await invoke("settings_get");
+    s.provider = $("provider").value;
+    s.cloud_model = $("cloudModel").value.trim();
+    s.local_model = $("localModel").value.trim();
+    s.ollama_base_url = $("ollamaUrl").value.trim();
+    s.speed = $("speed").value;
+    s.asr_base_url = $("asrBaseUrl").value.trim();
+    s.asr_model = $("asrModel").value.trim();
+    s.hotkey_orb = $("hotkeyOrb").value.trim().toLowerCase();
+    s.hotkey_panel = $("hotkeyPanel").value.trim().toLowerCase();
+    s.custom_instructions = $("customInstructions").value;
+    s.allow_dangerous = $("allowDangerous").checked;
+    s.orb_visible = $("orbVisible").checked;
+    s.orb_size_px = Number($("orbSize").value);
+    await invoke("settings_set", { settings: s });
+    await invoke("orb_resize", { sizePx: Number($("orbSize").value) });
+    await invoke("orb_apply_visible", { visible: $("orbVisible").checked });
+    toast("Saved — hotkeys applied");
+  }
+
+  $("saveBtn").onclick = () => save().catch((e) => toast(String(e), true));
+  $("resetOrbPos").onclick = async () => {
+    const s = await invoke("settings_get");
+    s.orb_x = 0; s.orb_y = 0;
+    await invoke("settings_set", { settings: s });
+    toast("Orb returns to the corner next time it starts");
+  };
+  $("orbSize").oninput = () => ($("orbSizeVal").textContent = $("orbSize").value + " px");
+  $("orbSize").onchange = () => invoke("orb_resize", { sizePx: Number($("orbSize").value) }).catch(() => {});
+  $("logBtn").onclick = () => invoke("open_log_dir").catch((e) => toast(String(e), true));
+  $("validateBtn").onclick = async () => {
+    toast("Validating…");
+    const key = $("key-openrouter").value.trim();
+    const res = await invoke("openrouter_validate", { key });
+    toast(res.ok ? "Key OK — " + (res.label || "valid") : "Key failed: " + (res.error || "?"), !res.ok);
+  };
+
+  document.querySelectorAll("[data-save]").forEach((b) =>
+    b.onclick = async () => {
+      const slot = b.dataset.save;
+      const key = $("key-" + slot).value.trim();
+      if (!key) return toast("Type the key first", true);
+      await invoke("byok_set", { slot, key });
+      await refreshKeys();
+      toast(slot + " key saved");
+    }
+  );
+  document.querySelectorAll("[data-clear]").forEach((b) =>
+    b.onclick = async () => {
+      await invoke("byok_clear", { slot: b.dataset.clear });
+      await refreshKeys();
+      toast(b.dataset.clear + " key cleared");
+    }
+  );
+
+  load().catch((e) => toast(String(e), true));
+</script>
+</body>
+</html>
