@@ -1,6 +1,8 @@
 mod boot;
+mod draw;
 mod offline;
 mod pipeline;
+mod placement;
 mod screen_impl;
 mod settings;
 mod voice;
@@ -17,6 +19,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppShared {
     pub session: Mutex<Option<RunHandle>>,
     pub scale: Mutex<f64>,
+    /// Active Right-Alt draw session (monitor the draw window lives on).
+    pub draw: Mutex<Option<draw::DrawSession>>,
 }
 
 impl Default for AppShared {
@@ -24,6 +28,7 @@ impl Default for AppShared {
         Self {
             session: Mutex::new(None),
             scale: Mutex::new(1.0),
+            draw: Mutex::new(None),
         }
     }
 }
@@ -73,18 +78,27 @@ fn ensure_orb(app: &AppHandle) -> Result<WebviewWindow, String> {
     let s = settings::Settings::load();
     // window is larger than the orb itself: room for the bloom + context menu
     let size = (s.orb_size_px.max(44.0) + 96.0).clamp(140.0, 220.0);
-    let (mw, mh, _, _, msc) = primary_monitor();
-    let x = if s.orb_x > 0.0 {
-        (s.orb_x / msc).min((mw as f64 - size).max(0.0)).max(0.0)
-    } else {
-        (mw as f64 - size - 30.0).max(0.0)
+    // Restore the saved virtual-desktop PHYSICAL position on the monitor it
+    // belongs to (Addendum §2.5/§2.6): route -> clamp into that monitor ->
+    // place with an explicit physical position. The old restore divided by
+    // the primary monitor's scale and clamped into primary-local [0, w-size],
+    // which (a) drifted positions by the DPI scale on scaled displays and
+    // (b) snapped the orb back to primary from any secondary monitor, and
+    // also treated x <= 0 (monitors left of primary, §2.5) as "unset".
+    let (px, py) = {
+        let monitors = monitor_rects();
+        match placement::restore_position(s.orb_x, s.orb_y, &monitors, size) {
+            Some((x, y, _)) => (x, y),
+            // No displays enumerated: bottom-right of the first monitor.
+            // Physical px (the old default path wrote logical into a physical
+            // position, off by the DPI scale on scaled displays).
+            None => {
+                let (mw, mh, _, _, _) = primary_monitor();
+                ((mw as f64 - size - 30.0).max(0.0), (mh as f64 - size - 30.0).max(0.0))
+            }
+        }
     };
-    let y = if s.orb_y > 0.0 {
-        (s.orb_y / msc).min((mh as f64 - size).max(0.0)).max(0.0)
-    } else {
-        (mh as f64 - size - 30.0).max(0.0)
-    };
-    WebviewWindowBuilder::new(app, "orb", WebviewUrl::App("orb/index.html".into()))
+    let win = WebviewWindowBuilder::new(app, "orb", WebviewUrl::App("orb/index.html".into()))
         .title("Blink orb")
         .decorations(false)
         .transparent(true)
@@ -93,10 +107,32 @@ fn ensure_orb(app: &AppHandle) -> Result<WebviewWindow, String> {
         .resizable(false)
         .focused(false)
         .shadow(false)
-        .position(x, y)
         .inner_size(size, size)
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Explicit PHYSICAL placement (§2.5/§6.4): virtual-desktop px are
+    // unambiguous across monitors and DPI scales; builder `.position()` takes
+    // logical px whose scale depends on the monitor the window lands on, so
+    // the mapping is applied after build instead.
+    let _ = win.set_position(tauri::PhysicalPosition::new(px as i32, py as i32));
+    Ok(win)
+}
+
+/// Every connected monitor as a virtual-desktop PHYSICAL rect (§2.5).
+pub(crate) fn monitor_rects() -> Vec<placement::MonitorRect> {
+    match xcap::Monitor::all() {
+        Ok(mons) => mons
+            .iter()
+            .map(|m| placement::MonitorRect {
+                x: m.x().unwrap_or(0) as i64,
+                y: m.y().unwrap_or(0) as i64,
+                w: m.width().unwrap_or(1280),
+                h: m.height().unwrap_or(800),
+                scale: m.scale_factor().unwrap_or(1.0) as f64,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The Settings desktop app: a real, decorated window (not a panel tab).
@@ -202,6 +238,27 @@ fn register_hotkeys(app: &AppHandle) {
             }
             Err(e) => boot::log(&format!("bad panel hotkey '{panel_hk}': {e}")),
         }
+    }
+    // Right-Alt reverse-annotation lane (Addendum Phase 2): hold to draw a
+    // region over the screen, release submits "look here". Press opens the
+    // temporary draw window on the monitor under the cursor; release tells
+    // the window to submit (or cancel when nothing was drawn).
+    match "altgr".parse::<Shortcut>() {
+        Ok(sc) => {
+            let res = gm.on_shortcut(sc, |app, _sc, event| {
+                if event.state == ShortcutState::Pressed {
+                    if let Err(e) = draw::open_draw_window(app) {
+                        boot::log(&format!("draw window: {e}"));
+                    }
+                } else if let Some(w) = app.get_webview_window("draw") {
+                    let _ = w.emit("blink://draw-release", ());
+                }
+            });
+            if let Err(e) = res {
+                boot::log(&format!("draw hotkey failed: {e}"));
+            }
+        }
+        Err(e) => boot::log(&format!("bad draw hotkey: {e}")),
     }
 }
 
@@ -718,6 +775,8 @@ pub fn run() {
             orb_resize,
             orb_apply_visible,
             settings_open,
+            draw::draw_submit,
+            draw::draw_cancel,
             panel_open,
             app_quit,
             open_log_dir

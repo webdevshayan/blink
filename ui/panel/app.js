@@ -595,3 +595,13 @@ if (LS.key) {
     if (s.openrouter) $("keyInfo").textContent = "key stored in OS key store ✓";
   });
 }
+
+// Right-Alt "look here" lane (Addendum Phase 2): the user highlighted a
+// screen region; Blink captured it. Surface the note in the transcript and
+// pre-fill the composer so the goal text is ready to send.
+listen("blink://look-here", (ev) => {
+  const d = (ev && ev.payload) || {};
+  addLine("user", d.note || "look here");
+  const g = $("goal");
+  if (g && !g.value.trim()) g.value = "look here";
+});

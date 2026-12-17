@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; background: transparent; overflow: hidden; cursor: crosshair; }
+  canvas { position: fixed; inset: 0; }
+  #hint { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); font: 13px system-ui, sans-serif;
+          color: #fff; background: rgba(15,17,22,.82); padding: 6px 12px; border-radius: 999px; user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">draw a region &mdash; release Right-Alt to send &quot;look here&quot; &middot; Esc cancels</div>
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+let drag = null;
+
+function size() {
+  c.width = window.innerWidth * window.devicePixelRatio;
+  c.height = window.innerHeight * window.devicePixelRatio;
+  ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
+  drawRect();
+}
+function drawRect() {
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  if (!drag) return;
+  const x = Math.min(drag.x1, drag.x2), y = Math.min(drag.y1, drag.y2);
+  const w = Math.abs(drag.x2 - drag.x1), h = Math.abs(drag.y2 - drag.y1);
+  ctx.fillStyle = "rgba(96,165,250,0.18)";
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "#60a5fa";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+}
+size();
+window.addEventListener("resize", size);
+window.addEventListener("pointerdown", (e) => { drag = { x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY }; drawRect(); });
+window.addEventListener("pointermove", (e) => { if (drag) { drag.x2 = e.clientX; drag.y2 = e.clientY; drawRect(); } });
+window.addEventListener("pointerup", (e) => { if (drag) { drag.x2 = e.clientX; drag.y2 = e.clientY; drawRect(); } });
+
+function submit() {
+  if (drag) {
+    const d = drag;
+    drag = null;
+    drawRect();
+    invoke("draw_submit", { x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 }).catch(() => {});
+  } else {
+    invoke("draw_cancel").catch(() => {});
+  }
+}
+// release of the Right-Alt hotkey arrives here from the Rust side
+listen("blink://draw-release", () => submit());
+window.addEventListener("keydown", (e) => { if (e.key === "Escape") invoke("draw_cancel").catch(() => {}); });
+</script>
+</body>
+</html>

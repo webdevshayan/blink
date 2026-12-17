@@ -342,3 +342,53 @@ pub fn spawn_watcher(
         }
     });
 }
+
+/// Captured "look here" region: the cropped screenshot written to a temp file.
+pub struct RegionCapture {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Capture a virtual-desktop PHYSICAL rect on monitor `monitor_idx` and save
+/// it as a JPEG (the Right-Alt "look here" lane, Addendum Phase 2).
+pub fn capture_region(
+    monitor_idx: usize,
+    rect: (f64, f64, f64, f64),
+) -> Result<RegionCapture, String> {
+    fn e<E: std::fmt::Display>(e: E) -> String {
+        format!("screen capture failed: {e}")
+    }
+    let monitors = xcap::Monitor::all().map_err(e)?;
+    let mon = monitors
+        .into_iter()
+        .nth(monitor_idx)
+        .ok_or_else(|| "monitor not found".to_string())?;
+    let img = mon.capture_image().map_err(e)?;
+    let ox = mon.x().unwrap_or(0) as f64;
+    let oy = mon.y().unwrap_or(0) as f64;
+    // virtual-desktop physical -> monitor-local image px, clamped to the frame
+    let (rx, ry, rw, rh) = rect;
+    let x = (((rx - ox).round() as i64).max(0) as u32).min(img.width().saturating_sub(1));
+    let y = (((ry - oy).round() as i64).max(0) as u32).min(img.height().saturating_sub(1));
+    let w = (rw.round() as u32).clamp(4, img.width() - x);
+    let h = (rh.round() as u32).clamp(4, img.height() - y);
+    let cropped = image::imageops::crop(&img, x, y, w, h);
+    let rgb = image::DynamicImage::ImageRgba8(cropped.to_image()).into_rgb8();
+    let mut jpeg = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
+    rgb.write_with_encoder(enc).map_err(|e| format!("jpeg encode failed: {e}"))?;
+    let path = std::env::temp_dir().join(format!(
+        "blink-look-{}.jpg",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&path, &jpeg).map_err(|e| format!("write capture failed: {e}"))?;
+    Ok(RegionCapture {
+        path: path.display().to_string(),
+        width: w,
+        height: h,
+    })
+}
