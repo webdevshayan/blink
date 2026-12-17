@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Blink panel, orb and settings windows",
-  "windows": ["panel", "orb", "settings"],
+  "description": "Blink orb window (v0.6.0 is orb-only: no panel, no settings)",
+  "windows": ["orb"],
   "permissions": ["core:default"]
 }

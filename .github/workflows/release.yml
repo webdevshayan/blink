@@ -27,14 +27,73 @@ jobs:
           $impl = Get-Item src-tauri/bin/llama-server-impl.dll -ErrorAction SilentlyContinue
           if (-not $impl -or $impl.Length -lt 5MB) { throw "llama-server-impl.dll missing or too small — engine layout changed" }
           "engine files: $((Get-ChildItem src-tauri/bin).Count), impl dll: {0:N1} MB" -f ($impl.Length / 1MB)
+      - name: Build the bundled whisper.cpp server (local ASR — no cloud, no key, no user setup)
+        shell: pwsh
+        run: |
+          # The user must NEVER download a model or install anything: the ASR
+          # server + its ggml-base model ship inside the installer. whisper.cpp
+          # releases carry no Windows binaries, so build from a pinned tag.
+          # bin/whisper/ keeps its own ggml dlls — never mixed with the
+          # llama.cpp engine's dlls in bin/ (version collision hazard).
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp
+          # WHISPER_BUILD_EXAMPLES must stay ON: the whisper-server target is
+          # defined under examples/ and disappears entirely when EXAMPLES=OFF
+          # (v0.6.0 first run built only src targets and shipped no server).
+          cmake -S whisper.cpp -B whisper-build -A x64 `
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON `
+            -DWHISPER_BUILD_SERVER=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON
+          # build ONLY the server target + its deps (no cli/stream/talk clutter)
+          cmake --build whisper-build --config Release --target whisper-server
+          if ($LASTEXITCODE -ne 0) { throw "whisper-server build failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force src-tauri/bin/whisper | Out-Null
+          Copy-Item whisper-build/bin/Release/whisper-server.exe src-tauri/bin/whisper/
+          Copy-Item whisper-build/bin/Release/*.dll src-tauri/bin/whisper/
+          if (-not (Test-Path src-tauri/bin/whisper/whisper-server.exe)) { throw "whisper-server.exe missing after build" }
+          if (-not (Test-Path src-tauri/bin/whisper/whisper.dll)) { throw "whisper.dll missing after build" }
+          "whisper files: $((Get-ChildItem src-tauri/bin/whisper).Count)"
+      - name: Bundle the core local fleet + the whisper model (ZERO download step for the user)
+        shell: pwsh
+        run: |
+          # The CORE fleet ships bundled (~1.44 GB: decision + tools + vision +
+          # projector, all Apache-2.0), SHA-256 verified against the digests
+          # pinned in crates/blink-local. The judge/expert specialists stay
+          # downloadable — the FULL 6-model set (2.4 GB) crashed makensis
+          # (NSIS solid-LZMA mmapping > 2 GB payload) and GitHub caps release
+          # assets at 2 GiB. The core trio keeps planning, vision grounding
+          # and chat fully local with zero user downloads; the safety gate
+          # falls back to its built-in heuristic judge without the judge model.
+          New-Item -ItemType Directory -Force src-tauri/models | Out-Null
+          $hf = "https://huggingface.co"
+          $models = @(
+            @{ file="Qwen3-0.6B-Q4_K_M.gguf"; url="$hf/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"; sha="ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a" },
+            @{ file="qwen2.5-0.5b-instruct-q4_k_m.gguf"; url="$hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"; sha="74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db" },
+            @{ file="SmolVLM-500M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-Q8_0.gguf"; sha="9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4" },
+            @{ file="mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"; url="$hf/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"; sha="d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150" },
+            @{ file="ggml-base.bin"; url="$hf/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"; sha="" }
+          )
+          foreach ($m in $models) {
+            $dst = Join-Path "src-tauri/models" $m.file
+            if (-not (Test-Path $dst)) {
+              Invoke-WebRequest -Uri $m.url -OutFile $dst -MaximumRedirection 10
+            }
+            if ($m.sha -ne "") {
+              $got = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()
+              if ($got -ne $m.sha) { throw "SHA-256 mismatch for $($m.file): $got" }
+            } else {
+              "ggml-base.bin sha256 (printed, not pinned): $((Get-FileHash $dst -Algorithm SHA256).Hash.ToLower())"
+            }
+            "{0}: {1:N1} MB" -f $m.file, ((Get-Item $dst).Length / 1MB)
+          }
+          $total = (Get-ChildItem src-tauri/models | Measure-Object -Property Length -Sum).Sum / 1GB
+          "fleet + whisper model total: {0:N2} GB" -f $total
       - name: Build & publish Windows installer
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: "Blink v__VERSION__ — Windows"
-          releaseBody: "Blink v__VERSION__ — agentic computer use on your desktop. Offline mode: Models tab → download the fleet core (~1.0 GB of sub-1B Apache-2.0 specialists: decision, tool-calling, vision) → Settings → Planner → Offline. BYOK: paste a free OpenRouter key → Refresh models → pick one. Esc ×2 stops the agent. Move your mouse to take over. Installer: NSIS .exe (auto-installs WebView2 if missing) with the llama.cpp engine bundled. This release is launch-verified: CI installs it on a clean Windows runner, starts the app, and asserts the window actually shows."
+          releaseName: "Blink v__VERSION__ — Orb only, everything bundled"
+          releaseBody: "Blink v__VERSION__ — the orb IS the app. Click the orb: autoresizing task box, hold-to-talk mic, live screen + mic lanes, and the agent runs real tasks on your screen. Everything is bundled: the llama.cpp engine, the core offline fleet (decision + tools + vision, ~1.4 GB of Apache-2.0 GGUF specialists) and whisper.cpp speech-to-text with its model. NO settings window, NO model downloads, NO keys needed — install and it works, completely local. Global hotkeys: Alt+Space toggles the orb, Alt+B opens the input card. Esc ×2 / Stop button / mouse movement stops the agent. BYOK (OpenRouter) still optional for cloud models via settings.json. Installer: NSIS .exe (auto-installs WebView2 if missing). This release is launch-verified: CI installs it on a clean Windows runner, starts the app, and asserts the orb window actually shows."
           releaseDraft: false
           prerelease: false
           args: --target x86_64-pc-windows-msvc
@@ -77,6 +136,11 @@ jobs:
           $script:installDir | Out-File -FilePath $env:RUNNER_TEMP\blink-install-dir.txt -Encoding utf8
           Get-Content $env:RUNNER_TEMP\blink-install-dir.txt
           if (-not (Test-Path (Join-Path $script:installDir "Blink.exe"))) { throw "Blink.exe missing in install dir" }
+          # v0.6.0 bundling gate: core fleet (4 files) + whisper model on disk
+          $bundled = Get-ChildItem (Join-Path $script:installDir "models") -ErrorAction SilentlyContinue
+          if (-not $bundled -or $bundled.Count -lt 5) { throw "bundled fleet incomplete — models dir missing or fewer than 5 files" }
+          if (-not (Test-Path (Join-Path $script:installDir "bin\whisper\whisper-server.exe"))) { throw "bundled whisper-server.exe missing" }
+          "bundled model files: $($bundled.Count)"
       - name: Launch the app and verify it actually shows (process alive + setup log complete + window)
         shell: pwsh
         run: |

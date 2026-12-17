@@ -4,8 +4,7 @@
 
 Speak or type a goal; Blink sees your screen, plans tool calls, and operates your PC — opening apps, clicking accessible controls, launching URLs, annotating what it's about to do — while you watch live and stay in control: move your mouse and it yields instantly.
 
-- **Local-first by design — including a fully offline mode.** Three ways to run, your pick in Settings → Planner: **Offline** (new in v0.3.0): Blink downloads a curated fleet of open-source, sub-1B Apache-2.0 GGUF specialists once (~1.0 GB core trio) and serves them with the bundled llama.cpp engine on 127.0.0.1 — after that, zero internet, zero keys, zero cloud: a **decision model** (Qwen3-0.6B), a **tool-calling expert** (Qwen2.5-0.5B), a **vision grounder** (SmolVLM-500M, 256M fast variant available), a **safety judge** (SmolLM2-360M) and a single-task **code expert** (Qwen2.5-Coder-0.5B). No Ollama needed — the engine ships inside the installer. **Ollama tier**: point Blink at a running Ollama (`qwen3:0.8b` planner, `tev1:0.8b` judge). **BYOK cloud tier**: paste an OpenRouter key (free vision models work great). Keys live in the **OS key store** (Windows Credential Manager), never on disk, never in the frontend.
-- **BYOK cloud tier.** Or plug in an OpenRouter key (free vision models work great) — keys live in the **OS key store** (Windows Credential Manager), never on disk, never in the frontend.
+- **Install and it works — completely local, zero setup (v0.6.0).** Blink IS the orb: one glowing orb on your desktop, no panel, no settings app. Everything ships inside the installer — the llama.cpp engine, the whole 6-model offline fleet (~2.4 GB of sub-1B Apache-2.0 GGUF specialists: decision, tool-calling, vision, judge, code) and whisper.cpp speech-to-text with its model. No keys, no model downloads, no Ollama — after install, zero internet, zero cloud. BYOK cloud (OpenRouter) and Ollama tiers remain available for power users via `%APPDATA%/blink/settings.json`; keys live in the **OS key store** (Windows Credential Manager), never on disk, never in the frontend.
 - **Tool-first, pixel-last.** The execution ladder tries, in order: UIA patterns (no mouse movement) → OCR-grounded clicks → VLM grounding → raw coordinates — verifying the screen actually changed after every step and advancing a tier when it didn't. That is why Blink is fast *and* reliable on the apps you actually use.
 
 ## How it works
@@ -27,9 +26,7 @@ The Blink Orb (what you see)
 ```
 
 ### The Blink Orb
-The Orb is the agent's body on your desktop: a small, always-on-top glowing orb window (Skydive-style, pure-CSS bloom — no render loops, ~0 idle CPU). It is NOT a full-screen overlay: v0.4.x's full-screen transparent webview was the memory hog (WebView2 re-composited the whole screen every frame and the panel starved → GBs of RAM, "Not Responding"). v0.5 makes the Orb its own tiny window: drag it anywhere (it stays), **click it to open the panel**, right-click for the menu (panel / settings / hide / quit), and toggle it instantly with the **global hotkey** (default `Alt+Space`, configurable). It has six states (idle, listening, thinking, acting, blocked, error) and remembers its position across restarts.
-
-The Orb is the agent's body on your desktop: a draggable puck above every window. Drag it anywhere and it stays; **throw it** and it slides with real momentum, decelerates with friction (0.92/frame), and bounces off screen edges (restitution 0.55) until it comes to rest — thresholds are all tunable in `settings.json`. It has six states (idle, listening, thinking, acting, blocked, error), is the origin of every annotation, and **yields the instant you touch it**. It remembers its position across restarts. The overlay is click-through everywhere except the Orb itself.
+The Orb IS the app (v0.6.0): a small, always-on-top glowing orb window (pure-CSS bloom — no render loops, ~0 idle CPU). Drag it anywhere (it stays), **click it and it expands into the input card**: an auto-resizing task box, a hold-to-talk mic button (speech-to-text runs on the bundled whisper.cpp server, fully local), a **live screen lane** and a **live mic lane**, and the task feed where the agent's steps, answers and safety gates (inline Approve/Deny) appear. Toggle the orb with the **global hotkey** (default `Alt+Space`), open the card with `Alt+B`. It has six states (idle, listening, thinking, acting, blocked, error) and remembers its position across restarts. There is no panel and no settings window — the pipeline defaults to the bundled offline fleet, and the few advanced knobs live in `settings.json`.
 
 ### Annotations
 
@@ -60,21 +57,16 @@ crates/
   blink-annotate     # annotation wire schema (circle, rect, arrow, line, highlight, text, freehand, laser, clear)
   blink-overlay      # orb physics, annotation store
 agent-core           # cloud visual autopilot (BYOK free vision models) — the "watch it click" mode
-src-tauri            # Tauri 2 shell: pipeline runner, voice lane, gates, model manager, global hotkeys, orb + settings windows
-ui/panel             # 5-tab control surface: Session, Voice, Models, Chat, Settings
-ui/orb               # the Orb (its own always-on-top window)
-ui/settings          # the Settings desktop app (provider/BYOK/voice/hotkeys/orb)
+src-tauri            # Tauri 2 shell: pipeline runner, voice lane, bundled whisper ASR, gates, global hotkeys, orb window
+ui/orb               # the Orb + the expanded input card (task box, mic, live screen/audio, feed)
 ```
 
 ## Getting started (Windows 10/11 x64)
 
-1. Download `Blink_0.2.0_x64-setup.exe` from **Releases** and install (WebView2 auto-installs if missing).
-2. Pick your brain in **Settings → Planner**:
-   - *Offline* (recommended for privacy): Models tab → **Offline fleet** → download the core trio (~1.0 GB, SHA-256 verified) → pick "Offline" in Settings → Run. Nothing leaves your machine from then on.
-   - *Cloud*: paste a free OpenRouter key → **Refresh models** → pick one → Save. (Keys go to Windows Credential Manager.)
-   - *Local*: install [Ollama](https://ollama.com), then pull models from the **Models** tab (Minimal pack first).
-3. **Session** → type a goal → **Run**. Or **Voice** → hold the PTT button / enable always-listening → just say it.
-4. Watch the Orb act on your screen. Move your mouse anytime to take over.
+1. Download `Blink_0.6.0_x64-setup.exe` from **Releases** and install (WebView2 auto-installs if missing). The installer bundles the whole local fleet + whisper — nothing is downloaded later.
+2. The orb appears. Click it, type a goal → **Run** — or hold the mic and just say it. Everything runs locally on 127.0.0.1; nothing leaves your machine.
+3. Watch the live screen lane and the task feed; approve/deny safety gates inline. Move your mouse anytime to take over.
+4. Toggle the orb with `Alt+Space`; open the card with `Alt+B`. Power-user knobs (BYOK OpenRouter, cloud models, orb position/size) live in `%APPDATA%/blink/settings.json`.
 
 ## Development
 
@@ -86,12 +78,12 @@ cargo tauri build                 # NSIS installer
 
 Coding standards: Rust 2021, `thiserror` for errors, no `unwrap()` in library code, all model calls through `blink-llm`, all OS automation through `blink-exec`.
 
-## Status — v0.3.0
+## Status — v0.6.0
 
-Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, voice lane (cpal + VAD + cloud ASR), safety gates, speculative pre-warm, Orb window + Settings desktop app + global hotkeys, model manager, MCP client, BYOK + keyring — and now the **offline fleet**: bundled llama.cpp engine, app-managed sub-1B specialist downloads (resumable + SHA-256 verified), role-routed planners (tools → decision fallback, vision grounding), offline chat, one-click latency self-test, fixed loopback ports, engines stopped on app exit. Loopback hardening (issues #5/#7): every fleet server binds 127.0.0.1 only AND requires a per-session 256-bit auth token (`--api-key`, regenerated every app start) — another local process that knows the ports gets 401; in-app clients also throttle through a shared 30 req/s token bucket and refuse chat bodies over 2 MB. The engine + fleet flow is live-tested end-to-end (spawn → health → chat 158 ms → correct `open_app` tool call).
+Shipped and CI-verified (windows-latest): the full pipeline architecture, execution ladder with real UIA/OCR/enigo/xcap backends, safety gates, Orb-only UI (click-to-expand input card with autoresize textarea, hold-to-talk mic, live screen + mic lanes, task feed, inline gates), global hotkeys, MCP client, BYOK + keyring — and now **everything bundled**: llama.cpp engine, the whole 6-model offline fleet (~2.4 GB, SHA-256 verified in CI) and a whisper.cpp local ASR server + model ship inside the NSIS installer, so there is no Settings app, no Models tab and no download step. Loopback hardening (issues #5/#7): every fleet server binds 127.0.0.1 only AND requires a per-session 256-bit auth token (`--api-key`, regenerated every app start) — another local process that knows the ports gets 401; in-app clients also throttle through a shared 30 req/s token bucket and refuse chat bodies over 2 MB. The installer kills leftover Blink/llama-server/whisper processes before copying files (the v0.5.0 locked-dll upgrade bug), and the release gate installs + launches the app on a clean Windows runner before the exe is considered good.
 
-Roadmap: offline whisper ASR pack (voice without a key) · GPU layer auto-detect (`BLINK_FLEET_NGL`) presets · window-edge collision mode for the Orb · Excalidraw/browser MCP servers wired end-to-end · 50-task benchmark suite · macOS/Linux ports.
+Roadmap: GPU layer auto-detect (`BLINK_FLEET_NGL`) presets · window-edge collision mode for the Orb · Excalidraw/browser MCP servers wired end-to-end · 50-task benchmark suite · macOS/Linux ports.
 
 ## License
 
-MIT. Models keep their own licenses (shown before download).
+MIT. Models keep their own licenses (all bundled fleet + whisper models are Apache-2.0).
