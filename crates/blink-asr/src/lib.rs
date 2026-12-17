@@ -145,6 +145,75 @@ impl StreamingAsr for CloudAsr {
     }
 }
 
+/// The bundled local whisper.cpp server (`whisper-server`, shipped inside
+/// the installer): the zero-setup ASR path. No key, no cloud, no
+/// model-download step — the user installs Blink and the mic just works.
+/// Speaks the whisper.cpp server `/inference` contract: multipart `file`
+/// (audio bytes) → `{"text": "..."}`.
+pub struct LocalWhisper {
+    http: reqwest::Client,
+    base_url: String,
+    /// prompt hint to bias recognition (e.g. app names)
+    pub hint: String,
+}
+
+#[derive(Deserialize)]
+struct WhisperInferenceResponse {
+    text: String,
+}
+
+impl LocalWhisper {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            hint: String::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl StreamingAsr for LocalWhisper {
+    fn name(&self) -> &str {
+        "local"
+    }
+
+    async fn transcribe(&self, pcm: &[i16], sample_rate: u32) -> Result<String, AsrError> {
+        if pcm.is_empty() {
+            return Ok(String::new());
+        }
+        let wav = pcm_to_wav(pcm, sample_rate);
+        let part = reqwest::multipart::Part::bytes(wav)
+            .file_name("audio.wav")
+            .mime_str("audio/wav")
+            .map_err(|e| AsrError::Network(e.to_string()))?;
+        let mut form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("response_format", "json")
+            .text("temperature", "0.0");
+        if !self.hint.is_empty() {
+            form = form.text("prompt", self.hint.clone());
+        }
+        let url = format!("{}/inference", self.base_url);
+        let resp = self
+            .http
+            .post(url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| AsrError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let body = resp.text().await.map_err(|e| AsrError::Network(e.to_string()))?;
+        if status == 200 {
+            let parsed: WhisperInferenceResponse = serde_json::from_str(&body)
+                .map_err(|e| AsrError::Config(format!("bad whisper payload: {e}")))?;
+            Ok(parsed.text.trim().to_string())
+        } else {
+            Err(AsrError::Http { status, body })
+        }
+    }
+}
+
 /// The segmentation driver: consumes VAD events + keeps the utterance
 /// buffer, emits partial/final ASR events. Pure logic, provider-agnostic.
 pub struct Segmenter {
@@ -280,6 +349,15 @@ mod tests {
     #[test]
     fn empty_audio_is_empty_transcript() {
         let asr = CloudAsr::openai("sk-test");
+        // no network call: empty pcm short-circuits
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let out = rt.block_on(asr.transcribe(&[], 16000)).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn local_whisper_empty_audio_is_empty_transcript() {
+        let asr = LocalWhisper::new("http://127.0.0.1:1");
         // no network call: empty pcm short-circuits
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let out = rt.block_on(asr.transcribe(&[], 16000)).unwrap();

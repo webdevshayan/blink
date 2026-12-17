@@ -61,7 +61,7 @@ pub fn close_draw(app: &AppHandle) {
 
 /// Submit: monitor-local logical drag rect -> virtual-desktop physical rect
 /// -> capture + crop -> "look here" handoff (steer when a session is active,
-/// panel composer pre-fill otherwise).
+/// event-bus emission + log otherwise; v0.6.0 removed the panel composer).
 #[tauri::command]
 pub async fn draw_submit(
     app: AppHandle,
@@ -103,7 +103,10 @@ pub async fn draw_submit(
             h.steer.lock().unwrap().push(note.clone());
         }
     } else {
-        crate::panel_open_in(&app);
+        // v0.6.0 is orb-only (panel/settings removed by user directive): no
+        // composer to pre-fill, so the handoff rides the event bus for the orb
+        // UI and is logged so the capture is never silently dropped.
+        crate::boot::log(&format!("draw_submit: no active session; {}", note));
         let _ = app.emit(
             "blink://look-here",
             serde_json::json!({

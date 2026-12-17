@@ -5,9 +5,12 @@
 <title>Blink orb</title>
 <style>
   /* The Blink Orb — its own tiny window. NO requestAnimationFrame loops:
-     every animation below runs on the compositor (transform/opacity/box-shadow
+     every animation runs on the compositor (transform/opacity/box-shadow
      via CSS keyframes), so idle CPU is ~0 and WebView2 never re-composites
-     the whole screen (the v0.4.x full-screen overlay memory bug is gone). */
+     the whole screen (the v0.4.x full-screen overlay memory bug is gone).
+     v0.6.0: Blink IS the orb — click it and it expands into the input card
+     (autoresize textarea + mic + live screen/audio lanes + task feed).
+     No panel, no settings app: install and it works, fully local. */
   html, body {
     margin: 0; padding: 0; background: transparent; overflow: hidden;
     width: 100%; height: 100%;
@@ -40,7 +43,7 @@
   }
   #orb:active { cursor: grabbing; }
 
-  /* soft rotating petal sheen (the Skydive look) */
+  /* soft rotating petal sheen */
   #orb::before {
     content: "";
     position: absolute; inset: 6%;
@@ -80,59 +83,33 @@
     to   { transform: rotate(360deg); }
   }
 
-  /* ---- states ---- */
+  /* ---- orb states (also drive the card's mini dot) ---- */
   #orb.listening {
     background: radial-gradient(circle at 34% 28%,
       #ecfeff 0%, #a5f3fc 20%, #22d3ee 45%, #0891b2 75%, #164e63 100%);
-    box-shadow:
-      0 0 16px 5px rgba(34, 211, 238, 0.6),
-      0 0 38px 14px rgba(6, 182, 212, 0.35),
-      0 0 74px 30px rgba(8, 145, 178, 0.16),
-      inset 0 -6px 14px rgba(2, 44, 60, 0.5),
-      inset 0 3px 8px rgba(236, 254, 255, 0.55);
+    box-shadow: 0 0 16px 5px rgba(34, 211, 238, 0.6), 0 0 38px 14px rgba(6, 182, 212, 0.35);
     animation: breathe 1.8s ease-in-out infinite;
   }
   #orb.thinking {
     background: radial-gradient(circle at 34% 28%,
       #eef2ff 0%, #c7d2fe 20%, #818cf8 45%, #4f46e5 75%, #1e1b4b 100%);
-    box-shadow:
-      0 0 16px 5px rgba(129, 140, 248, 0.6),
-      0 0 38px 14px rgba(79, 70, 229, 0.35),
-      0 0 74px 30px rgba(67, 56, 202, 0.16),
-      inset 0 -6px 14px rgba(23, 15, 60, 0.5),
-      inset 0 3px 8px rgba(238, 242, 255, 0.55);
+    box-shadow: 0 0 16px 5px rgba(129, 140, 248, 0.6), 0 0 38px 14px rgba(79, 70, 229, 0.35);
     animation: breathe 1.2s ease-in-out infinite;
   }
-  #orb.thinking::before { animation-duration: 1.4s; }
   #orb.acting {
     background: radial-gradient(circle at 34% 28%,
       #dbeafe 0%, #93c5fd 20%, #3b82f6 45%, #1d4ed8 75%, #172554 100%);
-    box-shadow:
-      0 0 18px 6px rgba(59, 130, 246, 0.65),
-      0 0 42px 16px rgba(37, 99, 235, 0.4),
-      0 0 80px 34px rgba(29, 78, 216, 0.2),
-      inset 0 -6px 14px rgba(10, 22, 60, 0.5),
-      inset 0 3px 8px rgba(219, 234, 254, 0.55);
+    box-shadow: 0 0 18px 6px rgba(59, 130, 246, 0.65), 0 0 42px 16px rgba(37, 99, 235, 0.4);
     animation: breathe 0.9s ease-in-out infinite;
   }
   #orb.blocked {
     background: radial-gradient(circle at 34% 28%,
       #fef9c3 0%, #fde047 22%, #f59e0b 50%, #b45309 78%, #451a03 100%);
-    box-shadow:
-      0 0 16px 5px rgba(245, 158, 11, 0.6),
-      0 0 40px 14px rgba(217, 119, 6, 0.32),
-      inset 0 -6px 14px rgba(64, 26, 3, 0.5),
-      inset 0 3px 8px rgba(254, 249, 195, 0.55);
     animation: none;
   }
   #orb.error {
     background: radial-gradient(circle at 34% 28%,
       #fee2e2 0%, #fca5a5 20%, #ef4444 48%, #b91c1c 76%, #450a0a 100%);
-    box-shadow:
-      0 0 16px 5px rgba(239, 68, 68, 0.6),
-      0 0 40px 14px rgba(185, 28, 28, 0.32),
-      inset 0 -6px 14px rgba(60, 8, 8, 0.5),
-      inset 0 3px 8px rgba(254, 226, 226, 0.55);
     animation: none;
   }
 
@@ -147,7 +124,7 @@
     display: none; pointer-events: none; white-space: nowrap;
   }
 
-  /* ---- context menu ---- */
+  /* ---- context menu (collapsed state only) ---- */
   #menu {
     position: fixed; top: 6px; right: 6px; z-index: 10;
     background: rgba(11, 13, 18, 0.96);
@@ -164,17 +141,192 @@
   }
   #menu button:hover { background: rgba(99, 102, 241, 0.25); }
   #menu button.danger { color: #fca5a5; }
+
+  /* ================= expanded input card ================= */
+  body.expanded #stage, body.expanded #stateLabel, body.expanded #menu { display: none; }
+  #card {
+    display: none;
+    position: fixed; inset: 8px;
+    border-radius: 18px;
+    background: rgba(10, 13, 22, 0.94);
+    border: 1px solid rgba(99, 102, 241, 0.45);
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.65), 0 0 40px rgba(56, 189, 248, 0.12) inset;
+    flex-direction: column;
+    overflow: hidden;
+    color: #e8ecf4;
+  }
+  body.expanded #card { display: flex; }
+
+  #cardHead {
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 12px 8px;
+  }
+  #dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #7dd3fc, #2563eb 75%);
+    box-shadow: 0 0 8px 2px rgba(56, 189, 248, 0.55);
+    flex: none;
+  }
+  #dot.listening { background: radial-gradient(circle at 35% 30%, #a5f3fc, #0891b2 75%); }
+  #dot.thinking  { background: radial-gradient(circle at 35% 30%, #c7d2fe, #4f46e5 75%); }
+  #dot.acting    { background: radial-gradient(circle at 35% 30%, #93c5fd, #1d4ed8 75%); }
+  #dot.blocked   { background: radial-gradient(circle at 35% 30%, #fde047, #b45309 75%); }
+  #dot.error     { background: radial-gradient(circle at 35% 30%, #fca5a5, #b91c1c 75%); }
+  #title { font-size: 15px; font-weight: 700; letter-spacing: 0.02em; }
+  #provider {
+    font-size: 10.5px; font-weight: 600; color: #86efac;
+    background: rgba(34, 197, 94, 0.12);
+    border: 1px solid rgba(34, 197, 94, 0.4);
+    padding: 1.5px 8px; border-radius: 999px;
+  }
+  #headSpacer { flex: 1; }
+  #collapseBtn {
+    background: none; border: 1px solid rgba(148, 163, 184, 0.35); color: #cbd5e1;
+    width: 26px; height: 26px; border-radius: 8px; font-size: 15px; cursor: pointer;
+    line-height: 1;
+  }
+  #collapseBtn:hover { background: rgba(99, 102, 241, 0.25); }
+
+  /* live screen lane */
+  #screenWrap { padding: 0 12px; }
+  #screen {
+    width: 100%; height: 148px;
+    object-fit: cover; object-position: top center;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: #0b1020;
+    display: block; pointer-events: none;
+  }
+  .laneLabel {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.14em;
+    color: #7d90b5; margin: 8px 2px 4px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .live {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #22c55e; box-shadow: 0 0 6px 1px rgba(34, 197, 94, 0.7);
+    animation: livepulse 1.6s ease-in-out infinite;
+  }
+  @keyframes livepulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* live audio lane */
+  #audioWrap { padding: 0 12px; }
+  #meterOuter {
+    height: 12px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    overflow: hidden;
+  }
+  #meter {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #22d3ee, #38bdf8, #818cf8);
+    transition: width 90ms linear;
+  }
+
+  /* input */
+  #inputWrap { padding: 10px 12px 0; }
+  #goal {
+    width: 100%;
+    box-sizing: border-box;
+    resize: none;
+    background: rgba(17, 23, 41, 0.9);
+    color: #f1f5f9;
+    border: 1px solid rgba(99, 102, 241, 0.5);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+    outline: none;
+    min-height: 44px;
+    max-height: 132px;
+    overflow-y: auto;
+    user-select: text; -webkit-user-select: text;
+  }
+  #goal:focus { border-color: rgba(129, 140, 248, 0.85); box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22); }
+  #goal::placeholder { color: #64748b; }
+
+  /* controls */
+  #controls { display: flex; gap: 8px; padding: 10px 12px 0; align-items: center; }
+  #micBtn {
+    width: 44px; height: 40px; border-radius: 12px; cursor: pointer;
+    border: 1px solid rgba(34, 211, 238, 0.55);
+    background: rgba(8, 51, 68, 0.65);
+    font-size: 18px; line-height: 1;
+    color: #67e8f9;
+  }
+  #micBtn.armed {
+    background: rgba(34, 211, 238, 0.35);
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.55);
+    color: #ecfeff;
+  }
+  #runBtn, #stopBtn {
+    height: 40px; border-radius: 12px; cursor: pointer;
+    font: 700 13.5px "Segoe UI", system-ui, sans-serif;
+  }
+  #runBtn { flex: 1; border: 1px solid rgba(99, 102, 241, 0.65); background: linear-gradient(135deg, rgba(79, 70, 229, 0.85), rgba(37, 99, 235, 0.85)); color: #fff; }
+  #runBtn:hover { filter: brightness(1.15); }
+  #stopBtn { width: 78px; border: 1px solid rgba(239, 68, 68, 0.5); background: rgba(127, 29, 29, 0.4); color: #fca5a5; }
+  #stopBtn:hover { background: rgba(153, 27, 27, 0.6); }
+
+  /* feed */
+  #feed {
+    flex: 1; margin: 10px 12px 12px;
+    overflow-y: auto;
+    background: rgba(6, 9, 18, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 12px;
+    padding: 8px 10px;
+    font: 12px/1.5 "Consolas", "Segoe UI", monospace;
+    user-select: text; -webkit-user-select: text;
+  }
+  .line { margin: 2px 0; color: #b8c4dd; word-break: break-word; }
+  .line.good { color: #86efac; }
+  .line.warn { color: #fcd34d; }
+  .line.bad  { color: #fca5a5; }
+  .line.info { color: #7dd3fc; }
+  .gateRow { display: flex; gap: 6px; margin: 4px 0; align-items: center; }
+  .gateRow button {
+    border-radius: 7px; cursor: pointer; font: 700 11px "Segoe UI", sans-serif;
+    padding: 3px 10px;
+  }
+  .gateRow .yes { border: 1px solid rgba(34, 197, 94, 0.6); background: rgba(20, 83, 45, 0.5); color: #86efac; }
+  .gateRow .no  { border: 1px solid rgba(239, 68, 68, 0.5); background: rgba(127, 29, 29, 0.4); color: #fca5a5; }
 </style>
 </head>
 <body>
-  <div id="stage"><div id="orb" title="Blink — hold to drag · click to open · right-click for menu"></div></div>
+  <div id="stage"><div id="orb" title="Blink — hold to drag · click to open"></div></div>
   <div id="stateLabel"></div>
   <div id="menu">
-    <button id="mPanel">Show panel</button>
-    <button id="mSettings">Settings…</button>
     <button id="mHide">Hide orb</button>
     <button id="mQuit" class="danger">Quit Blink</button>
   </div>
+
+  <div id="card">
+    <div id="cardHead">
+      <div id="dot"></div>
+      <div id="title">Blink</div>
+      <div id="provider">Local · bundled</div>
+      <div id="headSpacer"></div>
+      <button id="collapseBtn" title="Collapse to the orb">–</button>
+    </div>
+    <div id="screenWrap">
+      <div class="laneLabel"><span class="live"></span>SCREEN · LIVE</div>
+      <img id="screen" alt="live screen" />
+    </div>
+    <div id="audioWrap">
+      <div class="laneLabel"><span class="live"></span>MIC · LIVE</div>
+      <div id="meterOuter"><div id="meter"></div></div>
+    </div>
+    <div id="inputWrap">
+      <textarea id="goal" rows="1" placeholder="Type a task — or hold the mic and speak…"></textarea>
+    </div>
+    <div id="controls">
+      <button id="micBtn" title="Hold to talk (speech runs fully local)">🎙</button>
+      <button id="runBtn" title="Run the task on this screen">Run</button>
+      <button id="stopBtn" title="Stop the agent">Stop</button>
+    </div>
+    <div id="feed"></div>
+  </div>
+
 <script>
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -182,34 +334,67 @@
   const orb = document.getElementById("orb");
   const label = document.getElementById("stateLabel");
   const menu = document.getElementById("menu");
+  const card = document.getElementById("card");
+  const dot = document.getElementById("dot");
+  const goal = document.getElementById("goal");
+  const feed = document.getElementById("feed");
+  const meter = document.getElementById("meter");
+  const micBtn = document.getElementById("micBtn");
+  const screenImg = document.getElementById("screen");
 
-  // left-press → OS drag loop (Rust decides click-vs-drag: unchanged position
-  // = click = open the panel). This replaces the old per-frame physics loop.
+  // ---------- expand / collapse ----------
+  let expanded = false;
+  async function expand() {
+    if (expanded) return;
+    expanded = true;
+    document.body.classList.add("expanded");
+    try { await invoke("orb_expand", { expand: true }); } catch {}
+    startScreenLane();
+    setTimeout(() => goal.focus(), 120);
+  }
+  async function collapse() {
+    if (!expanded) return;
+    expanded = false;
+    document.body.classList.remove("expanded");
+    stopScreenLane();
+    try { await invoke("orb_expand", { expand: false }); } catch {}
+  }
+
+  // left-press → OS drag loop (Rust decides click-vs-drag: unchanged
+  // position = click = expand the card). This replaces the old physics loop.
   orb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     hideMenu();
-    invoke("orb_press").catch(() => {});
+    invoke("orb_press").then((clicked) => { if (clicked) expand(); }).catch(() => {});
   });
+  document.getElementById("collapseBtn").onclick = () => collapse();
 
   window.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    menu.style.display = "flex";
+    if (!expanded) menu.style.display = "flex";
   });
   window.addEventListener("pointerdown", (e) => {
     if (!menu.contains(e.target) && e.target !== orb) hideMenu();
   });
   function hideMenu() { menu.style.display = "none"; }
 
-  document.getElementById("mPanel").onclick = () => { hideMenu(); invoke("panel_open").catch(() => {}); };
-  document.getElementById("mSettings").onclick = () => { hideMenu(); invoke("settings_open").catch(() => {}); };
   document.getElementById("mHide").onclick = () => { hideMenu(); invoke("orb_hide").catch(() => {}); };
   document.getElementById("mQuit").onclick = () => { hideMenu(); invoke("app_quit").catch(() => {}); };
 
+  listen("blink://orb-expand", () => { expand(); });
+
+  // ---------- orb + dot states ----------
   const STATES = ["listening", "thinking", "acting", "blocked", "error"];
   let revertTimer = null;
-  function setOrbState(state, showLabel) {
-    for (const s of STATES) orb.classList.remove(s);
-    if (state && STATES.includes(state)) orb.classList.add(state);
+  function setState(state, showLabel) {
+    for (const s of STATES) {
+      orb.classList.remove(s);
+      dot.classList.remove(s);
+    }
+    if (state && STATES.includes(state)) {
+      orb.classList.add(state);
+      dot.classList.add(state);
+    }
     if (showLabel && state) {
       label.textContent = state;
       label.style.display = "block";
@@ -218,36 +403,170 @@
     }
   }
 
+  // ---------- feed ----------
+  function addLine(text, cls) {
+    const el = document.createElement("div");
+    el.className = "line " + (cls || "");
+    el.textContent = text;
+    feed.appendChild(el);
+    while (feed.childElementCount > 200) feed.removeChild(feed.firstChild);
+    feed.scrollTop = feed.scrollHeight;
+  }
+  function addGate(gateId, labelText) {
+    const row = document.createElement("div");
+    row.className = "gateRow";
+    const txt = document.createElement("span");
+    txt.className = "line warn";
+    txt.style.flex = "1";
+    txt.textContent = labelText;
+    const yes = document.createElement("button");
+    yes.className = "yes"; yes.textContent = "Approve";
+    const no = document.createElement("button");
+    no.className = "no"; no.textContent = "Deny";
+    const decide = (ok) => {
+      invoke("gate_resolve", { gateId: gateId, approve: ok }).catch(() => {});
+      addLine((ok ? "approved: " : "denied: ") + labelText, ok ? "good" : "bad");
+      row.remove();
+    };
+    yes.onclick = () => decide(true);
+    no.onclick = () => decide(false);
+    row.append(txt, yes, no);
+    feed.appendChild(row);
+    while (feed.childElementCount > 200) feed.removeChild(feed.firstChild);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
   listen("blink://event", (ev) => {
     const p = ev.payload || {};
     switch (p.kind) {
-      case "orb": setOrbState(p.state, true); break;
+      case "orb": setState(p.state, true); break;
       case "asr-partial":
-      case "asr-final": setOrbState("listening", true); break;
-      case "pipeline-step": setOrbState("thinking", false); break;
-      case "action": setOrbState("acting", false); break;
-      case "gate":
-      case "paused": setOrbState("blocked", true); break;
-      case "pipeline-error":
-      case "pipeline-step-failed":
-      case "stopped":
-      case "error":
-      case "asr-error":
-        setOrbState("error", true);
-        setTimeout(() => setOrbState("idle", false), 2600);
+        setState("listening", true);
+        addLine("hearing: " + p.label, "info");
         break;
+      case "asr-final":
+        setState("listening", true);
+        goal.value = p.label;
+        autoresize();
+        break;
+      case "asr-error": setState("error", true); addLine("asr: " + p.label, "bad"); break;
+      case "voice-meter": {
+        const lvl = Math.max(0, Math.min(1000, Number(p.level) || 0));
+        meter.style.width = Math.max(1.5, (lvl / 10)) + "%";
+        break;
+      }
+      case "pipeline-step":
+        setState("thinking", false);
+        addLine("· " + (p.label || "step"), "");
+        break;
+      case "pipeline-step-failed":
+        setState("error", true);
+        addLine("step failed: " + p.label, "bad");
+        break;
+      case "pipeline-error":
+        setState("error", true);
+        addLine("error: " + p.label, "bad");
+        break;
+      case "gate": addGate(p.gate_id, p.label || "needs approval"); setState("blocked", true); break;
+      case "gate-blocked": setState("blocked", true); addLine("blocked: " + p.label, "warn"); break;
+      case "action":
+        setState("acting", false);
+        if (p.label) addLine("→ " + p.label, "");
+        break;
+      case "yield": addLine(p.label || "yielded control to you", "warn"); break;
+      case "answer": addLine("answer: " + p.label, "good"); break;
       case "pipeline-done":
+        setState("idle", false);
+        addLine("done: " + (p.label || "finished"), "good");
+        break;
       case "pipeline-cancelled":
-      case "done":
-      case "answer":
-      case "yield":
-      case "resumed":
+      case "stopped":
+        setState("idle", false);
+        addLine("stopped", "warn");
+        break;
       case "session-end":
-        setOrbState("idle", false);
+        setState("idle", false);
+        if (p.label) addLine("session: " + p.label, "");
         break;
       default: break;
     }
   });
+
+  // ---------- live screen lane (poll only while expanded) ----------
+  let screenTimer = null, screenBusy = false;
+  async function pullScreen() {
+    if (!expanded || screenBusy) return;
+    screenBusy = true;
+    try {
+      const b64 = await invoke("screen_preview");
+      screenImg.src = "data:image/jpeg;base64," + b64;
+    } catch {}
+    screenBusy = false;
+  }
+  function startScreenLane() {
+    if (screenTimer) return;
+    pullScreen();
+    screenTimer = setInterval(pullScreen, 1200);
+  }
+  function stopScreenLane() {
+    if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
+  }
+
+  // ---------- input (autoresize textarea) ----------
+  function autoresize() {
+    goal.style.height = "auto";
+    goal.style.height = Math.min(goal.scrollHeight, 132) + "px";
+  }
+  goal.addEventListener("input", autoresize);
+  goal.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      run();
+    }
+  });
+  document.getElementById("runBtn").onclick = () => run();
+  document.getElementById("stopBtn").onclick = () => invoke("pipeline_cancel").catch(() => {});
+
+  async function run() {
+    const text = goal.value.trim();
+    if (!text) return;
+    addLine("task: " + text, "info");
+    goal.value = "";
+    autoresize();
+    try {
+      const summary = await invoke("pipeline_run", { goal: text });
+      if (summary) addLine("finished: " + summary, "good");
+    } catch (e) {
+      addLine("error: " + e, "bad");
+      setState("error", true);
+    }
+  }
+
+  // ---------- mic (hold to talk — bundled local whisper, zero setup) ----------
+  let micStarted = false, micArmed = false;
+  async function micArm() {
+    micArmed = true;
+    micBtn.classList.add("armed");
+    try {
+      if (!micStarted) {
+        // always_on=false: capture threads run, push-to-talk drains itself
+        await invoke("voice_start", { alwaysOn: false });
+        micStarted = true;
+      }
+      await invoke("ptt_press");
+    } catch (e) {
+      addLine("mic: " + e, "bad");
+    }
+  }
+  function micRelease() {
+    if (!micArmed) return;
+    micArmed = false;
+    micBtn.classList.remove("armed");
+    invoke("ptt_release").catch(() => {});
+  }
+  micBtn.addEventListener("pointerdown", (e) => { if (e.button === 0) micArm(); });
+  window.addEventListener("pointerup", () => micRelease());
+  window.addEventListener("pointercancel", () => micRelease());
 
   // apply the saved orb size (the window itself is sized by Rust)
   (async () => {

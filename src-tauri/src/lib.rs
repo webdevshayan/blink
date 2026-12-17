@@ -1,3 +1,4 @@
+mod asr;
 mod boot;
 mod draw;
 mod offline;
@@ -135,32 +136,10 @@ pub(crate) fn monitor_rects() -> Vec<placement::MonitorRect> {
     }
 }
 
-/// The Settings desktop app: a real, decorated window (not a panel tab).
-fn ensure_settings(app: &AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return Ok(());
-    }
-    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings/index.html".into()))
-        .title("Blink Settings")
-        .inner_size(600.0, 760.0)
-        .min_inner_size(480.0, 560.0)
-        .resizable(true)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn panel_open_in(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("panel") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-}
-
+/// The Settings desktop app was REMOVED (v0.6.0 — user directive): Blink is
+/// the orb and nothing else. All configuration is either automatic (bundled
+/// fleet + whisper, offline-first) or lives in %APPDATA%/blink/settings.json
+/// for power users to hand-edit.
 fn orb_show_in(app: &AppHandle) {
     if settings::Settings::load().orb_visible {
         match ensure_orb(app) {
@@ -219,16 +198,11 @@ fn register_hotkeys(app: &AppHandle) {
             Ok(sc) => {
                 let res = gm.on_shortcut(sc, |app, _sc, event| {
                     if event.state == ShortcutState::Pressed {
-                        if let Some(w) = app.get_webview_window("panel") {
-                            let visible = w.is_visible().unwrap_or(false);
-                            let focused = w.is_focused().unwrap_or(false);
-                            if visible && focused {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
+                        // the panel window is gone (v0.6.0 orb-only): expand
+                        // the orb card instead
+                        if let Some(w) = app.get_webview_window("orb") {
+                            let _ = w.show();
+                            let _ = w.emit("blink://orb-expand", true);
                         }
                     }
                 });
@@ -493,72 +467,80 @@ fn parse_slot(slot: &str) -> Result<blink_models::KeySlot, String> {
     }
 }
 
-#[tauri::command]
-async fn models_list() -> Result<serde_json::Value, String> {
-    let manifest = blink_models::Manifest::default_manifest();
-    let ollama = blink_models::ollama_models(&settings::Settings::load().ollama_base_url)
-        .await
-        .unwrap_or_default();
-    let local_names: Vec<String> = ollama.iter().map(|m| m.name.clone()).collect();
-    Ok(json!({
-        "packs": [
-            {"name": "minimal", "size_mb": 600, "models": manifest.pack_models(blink_models::Pack::Minimal).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
-            {"name": "standard", "size_mb": 1200, "models": manifest.pack_models(blink_models::Pack::Standard).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
-            {"name": "power", "size_mb": 4000, "models": manifest.pack_models(blink_models::Pack::Power).iter().map(|m| json!({"id": m.id, "role": m.role, "size_mb": m.size_mb, "license": m.license})).collect::<Vec<_>>()},
-        ],
-        "ollama": {
-            "available": !ollama.is_empty(),
-            "models": local_names,
-        }
-    }))
-}
-
-/// Pull a model into local Ollama (`ollama pull <id>`); streams progress.
-#[tauri::command]
-async fn model_pull(app: AppHandle, id: String) -> Result<(), String> {
-    use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::new("ollama")
-        .args(["pull", &id])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not run `ollama pull {id}`: {e} — install Ollama first (ollama.com)"))?;
-    if let Some(out) = child.stdout.take() {
-        let app2 = app.clone();
-        let reader = tokio::io::BufReader::new(out);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let _ = app2.emit("blink://event", json!({"kind": "model-pull", "model": id, "label": line.trim().to_string()}));
-        }
-    }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("ollama pull {id} failed"));
-    }
-    Ok(())
-}
-
 // ---------------- orb ----------------
 
 /// Left-press on the orb: start the OS drag loop. When it returns, decide
-/// click-vs-drag: unchanged position = click → open the panel; either way
-/// persist the resting position (physical px).
+/// click-vs-drag: unchanged position = click → the frontend expands the
+/// input card; either way persist the resting position (physical px).
+/// Returns `true` when the gesture was a click.
 #[tauri::command]
-async fn orb_press(app: AppHandle) -> Result<(), String> {
+async fn orb_press(app: AppHandle) -> Result<bool, String> {
     let Some(w) = app.get_webview_window("orb") else {
-        return Ok(());
+        return Ok(false);
     };
     let before = w.outer_position().map_err(|e| e.to_string())?;
     w.start_dragging().map_err(|e| e.to_string())?;
     let after = w.outer_position().unwrap_or(before);
-    if after == before {
-        panel_open_in(&app);
-    }
+    let clicked = after == before;
     let mut s = settings::Settings::load();
     s.orb_x = after.x as f64;
     s.orb_y = after.y as f64;
     let _ = s.save();
+    Ok(clicked)
+}
+
+/// Expand/collapse the orb into the input card (autoresize textarea + mic
+/// + live screen/audio lanes + task feed). Sizes are logical; the window
+/// is repositioned to stay fully on-screen.
+#[tauri::command]
+async fn orb_expand(app: AppHandle, expand: bool) -> Result<(), String> {
+    let Some(w) = app.get_webview_window("orb") else {
+        return Ok(());
+    };
+    if !expand {
+        let s = settings::Settings::load();
+        let size = (s.orb_size_px.max(44.0) + 96.0).clamp(140.0, 220.0);
+        let _ = w.set_size(tauri::LogicalSize::new(size, size));
+        let _ = w.set_focusable(false);
+        return Ok(());
+    }
+    let (mw, mh, _, _, msc) = primary_monitor();
+    let (ew, eh) = (430.0f64, 600.0f64);
+    let _ = w.set_focusable(true);
+    let _ = w.set_size(tauri::LogicalSize::new(ew, eh));
+    // clamp so the card never spills off the monitor
+    if let Ok(pos) = w.outer_position() {
+        let max_x = (mw as f64 - ew * msc).max(0.0) as i32;
+        let max_y = (mh as f64 - eh * msc).max(0.0) as i32;
+        let nx = pos.x.min(max_x).max(0);
+        let ny = pos.y.min(max_y).max(0);
+        let _ = w.set_position(tauri::PhysicalPosition::new(nx, ny));
+    }
+    let _ = w.set_focus();
     Ok(())
+}
+
+/// One live screen frame for the orb's screen lane (JPEG base64). Cached
+/// ~0.9 s so a 1.2 s poll loop never double-captures.
+#[tauri::command]
+async fn screen_preview() -> Result<String, String> {
+    static LAST: std::sync::OnceLock<Mutex<Option<(std::time::Instant, String)>>> =
+        std::sync::OnceLock::new();
+    let cache = LAST.get_or_init(|| Mutex::new(None));
+    {
+        let g = cache.lock().unwrap();
+        if let Some((t, b64)) = g.as_ref() {
+            if t.elapsed() < std::time::Duration::from_millis(900) {
+                return Ok(b64.clone());
+            }
+        }
+    }
+    let frame = tokio::task::spawn_blocking(|| screen_impl::capture_now().ok().map(|f| f.jpeg_b64))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no screen frame")?;
+    *cache.lock().unwrap() = Some((std::time::Instant::now(), frame.clone()));
+    Ok(frame)
 }
 
 #[tauri::command]
@@ -570,38 +552,6 @@ async fn orb_toggle(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn orb_hide(app: AppHandle) -> Result<(), String> {
     orb_hide_in(&app);
-    Ok(())
-}
-
-/// Apply a visibility change from the Settings app (show if `visible`).
-#[tauri::command]
-async fn orb_apply_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    if visible {
-        orb_show_in(&app);
-    } else {
-        orb_hide_in(&app);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn orb_resize(app: AppHandle, size_px: f64) -> Result<(), String> {
-    let Some(w) = app.get_webview_window("orb") else {
-        return Ok(());
-    };
-    let win = (size_px.max(44.0) + 96.0).clamp(140.0, 220.0);
-    let _ = w.set_size(tauri::LogicalSize::new(win, win));
-    Ok(())
-}
-
-#[tauri::command]
-async fn settings_open(app: AppHandle) -> Result<(), String> {
-    ensure_settings(&app)
-}
-
-#[tauri::command]
-async fn panel_open(app: AppHandle) -> Result<(), String> {
-    panel_open_in(&app);
     Ok(())
 }
 
@@ -740,6 +690,7 @@ pub fn run() {
         .manage(pipeline::PipelineState::default())
         .manage(voice::VoiceState::default())
         .manage(offline::OfflineState::default())
+        .manage(asr::AsrState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             start_agent,
@@ -762,8 +713,6 @@ pub fn run() {
             byok_set,
             byok_clear,
             byok_status,
-            models_list,
-            model_pull,
             offline::offline_list,
             offline::offline_download,
             offline::offline_delete,
@@ -772,12 +721,10 @@ pub fn run() {
             orb_press,
             orb_toggle,
             orb_hide,
-            orb_resize,
-            orb_apply_visible,
-            settings_open,
+            orb_expand,
+            screen_preview,
             draw::draw_submit,
             draw::draw_cancel,
-            panel_open,
             app_quit,
             open_log_dir
         ])
@@ -791,21 +738,14 @@ pub fn run() {
                 engine.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "NOT FOUND".into())
             ));
             *app.state::<offline::OfflineState>().engine.lock().unwrap() = engine;
-            boot::log("setup: creating panel window");
-            if let Err(e) = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel/index.html".into()))
-                .title("Blink")
-                .inner_size(430.0, 780.0)
-                .min_inner_size(360.0, 580.0)
-                .resizable(true)
-                .always_on_top(true)
-                .build()
-            {
-                boot::log(&format!("setup: panel window FAILED: {e}"));
-                return Err(Box::new(e));
-            }
-            boot::log("setup: panel window ok");
+            // bundled model store: the installer ships the whole fleet —
+            // zero model-download step for the user
+            let models = app.path().resolve("models", tauri::path::BaseDirectory::Resource).ok();
+            let store = offline::OfflineState::resolve_store(models.as_ref());
+            boot::log(&format!("setup: model store {}", store.dir.display()));
+            app.state::<offline::OfflineState>().set_store(store);
             pipeline::spawn_interrupt_watcher(app.handle().clone());
-            // panel + orb + settings windows; hotkeys from settings
+            // THE orb window (v0.6.0 is orb-only: no panel, no settings app)
             boot::log("setup: registering hotkeys");
             register_hotkeys(app.handle());
             let visible = settings::Settings::load().orb_visible;
@@ -837,9 +777,10 @@ pub fn run() {
     };
     boot::log("run: event loop starting");
     app.run(|app_handle, event| {
-        // fleet servers must never outlive the app
+        // fleet + whisper servers must never outlive the app
         if let tauri::RunEvent::ExitRequested { .. } = event {
             offline::kill_all(app_handle);
+            asr::kill_all(app_handle);
         }
     });
     boot::log("run: event loop ended");

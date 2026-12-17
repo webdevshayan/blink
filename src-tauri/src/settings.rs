@@ -42,11 +42,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            provider: "cloud".into(),
+            provider: "offline".into(),
             cloud_model: String::new(),
             local_model: "qwen3:0.8b".into(),
             ollama_base_url: "http://127.0.0.1:11434".into(),
-            asr_provider: "cloud".into(),
+            asr_provider: "local".into(),
             asr_base_url: "https://api.groq.com/openai/v1".into(),
             asr_model: "whisper-large-v3".into(),
             speed: "normal".into(),

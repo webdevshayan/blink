@@ -15,11 +15,14 @@ pub struct OfflineState {
     /// resolved bundled engine (or BLINK_LLAMA_SERVER / PATH fallback)
     pub engine: Mutex<Option<PathBuf>>,
     pub fleet: Mutex<Option<Arc<Fleet>>>,
+    /// the model store in use: bundled `<resource>/models` (installer ships
+    /// the whole fleet — zero download step) or the user store fallback
+    store: Mutex<Option<ModelStore>>,
 }
 
 impl Default for OfflineState {
     fn default() -> Self {
-        Self { engine: Mutex::new(None), fleet: Mutex::new(None) }
+        Self { engine: Mutex::new(None), fleet: Mutex::new(None), store: Mutex::new(None) }
     }
 }
 
@@ -39,6 +42,35 @@ impl OfflineState {
         blink_local::find_engine(&candidates)
     }
 
+    /// Bundled models first: `<resource>/models` wins when it contains the
+    /// decision model (the installer ships the whole fleet). Otherwise the
+    /// classic user store (`%APPDATA%/blink/models`, download-on-demand).
+    pub fn resolve_store(models_dir: Option<&PathBuf>) -> ModelStore {
+        let user = ModelStore::new(ModelStore::default_dir());
+        if let Some(md) = models_dir {
+            let bundled = ModelStore::new(md);
+            let decision = blink_local::default_for(blink_local::FleetRole::Decision);
+            if bundled.is_downloaded(decision) {
+                return bundled;
+            }
+        }
+        user
+    }
+
+    /// The store resolved at setup (bundled → user fallback).
+    pub fn store(&self) -> ModelStore {
+        self.store
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| ModelStore::new(ModelStore::default_dir()))
+    }
+
+    /// Called once from setup with the resolved resource models dir.
+    pub fn set_store(&self, store: ModelStore) {
+        *self.store.lock().unwrap() = Some(store);
+    }
+
     fn fleet(&self) -> Result<Arc<Fleet>, String> {
         let engine = self
             .engine
@@ -50,7 +82,7 @@ impl OfflineState {
         if let Some(f) = guard.as_ref() {
             return Ok(f.clone());
         }
-        let f = Arc::new(Fleet::new(engine, ModelStore::new(ModelStore::default_dir())));
+        let f = Arc::new(Fleet::new(engine, self.store()));
         *guard = Some(f.clone());
         Ok(f)
     }
@@ -73,10 +105,10 @@ pub fn fleet_api_key(app: &AppHandle) -> Result<String, String> {
     Ok(fleet.api_key().to_string())
 }
 
-/// Fleet inventory for the Models tab (catalog × store status).
+/// Fleet inventory for the (bundled) fleet: catalog × store status.
 #[tauri::command]
 pub async fn offline_list(state: State<'_, OfflineState>) -> Result<serde_json::Value, String> {
-    let store = ModelStore::new(ModelStore::default_dir());
+    let store = state.store();
     let models: Vec<serde_json::Value> = FLEET
         .iter()
         .map(|m| {
@@ -108,7 +140,7 @@ pub async fn offline_list(state: State<'_, OfflineState>) -> Result<serde_json::
 #[tauri::command]
 pub async fn offline_download(app: AppHandle, id: String) -> Result<(), String> {
     let m = FLEET.iter().find(|m| m.id == id).ok_or_else(|| format!("unknown fleet model {id}"))?;
-    let store = ModelStore::new(ModelStore::default_dir());
+    let store = app.state::<OfflineState>().store();
     let app2 = app.clone();
     let id2 = id.clone();
     let path = blink_local::download_model(&store, m, move |done, total| {
@@ -128,9 +160,9 @@ pub async fn offline_download(app: AppHandle, id: String) -> Result<(), String> 
 
 /// Delete a downloaded fleet model (both GGUF and mmproj twin).
 #[tauri::command]
-pub async fn offline_delete(id: String) -> Result<(), String> {
+pub async fn offline_delete(app: AppHandle, id: String) -> Result<(), String> {
     let m = FLEET.iter().find(|m| m.id == id).ok_or_else(|| format!("unknown fleet model {id}"))?;
-    let store = ModelStore::new(ModelStore::default_dir());
+    let store = app.state::<OfflineState>().store();
     for p in [Some(store.gguf_path(m)), store.mmproj_path(m)].into_iter().flatten() {
         if p.exists() {
             std::fs::remove_file(&p).map_err(|e| e.to_string())?;
