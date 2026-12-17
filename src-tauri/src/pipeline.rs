@@ -291,6 +291,11 @@ fn emit_visual(app: &AppHandle, action: &PlannedAction, scale: f64) {
             emit(app, json!({"kind": "annotate", "annotation": serde_json::to_value(a).unwrap_or_default()}));
         }
         PlannedAction::OrbMove { x, y, .. } => {
+            // §2.2: the orb's body goes to the target BEFORE the action —
+            // glide the OS window there (220 ms smoothstep tween, §2.1 band,
+            // §2.4-interruptible, non-blocking: visual-only lane never sits
+            // on the action critical path). The event keeps the feed in sync.
+            crate::orb_glide_to(app, *x, *y, 220.0);
             emit(app, json!({"kind": "orb", "state": "acting", "x": x, "y": y}));
         }
         PlannedAction::OrbClick { x, y } => {
