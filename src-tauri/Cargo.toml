@@ -29,6 +29,7 @@ async-trait = { workspace = true }
 blink-audio = { workspace = true }
 blink-asr = { workspace = true }
 blink-llm = { workspace = true }
+blink-exec = { workspace = true }
 blink-speculator = { workspace = true }
 blink-safety = { workspace = true }
 blink-models = { workspace = true }
