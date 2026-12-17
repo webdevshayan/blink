@@ -70,13 +70,27 @@ jobs:
             if (-not $hit) { throw "Blink.exe not found after silent install" }
             $script:installDir = $hit.FullName
           }
-          "install dir: $script:installDir" | Out-File -FilePath $env:RUNNER_TEMP\blink-install-dir.txt -Encoding utf8
+          # Write the PATH ONLY. v0.4.1 wrote a "install dir: C:\..." label line
+          # and the next step passed the whole line to Join-Path, which died with
+          # "Cannot find drive. A drive with the name 'install dir' does not
+          # exist." — the launch gate never ran on a healthy exe.
+          $script:installDir | Out-File -FilePath $env:RUNNER_TEMP\blink-install-dir.txt -Encoding utf8
           Get-Content $env:RUNNER_TEMP\blink-install-dir.txt
           if (-not (Test-Path (Join-Path $script:installDir "Blink.exe"))) { throw "Blink.exe missing in install dir" }
       - name: Launch the app and verify it actually shows (process alive + setup log complete + window)
         shell: pwsh
         run: |
-          $installDir = (Get-Content $env:RUNNER_TEMP\blink-install-dir.txt | Select-Object -First 1).Trim().Trim('"')
+          # Defensive read: tolerate old "install dir: X" label lines, quotes,
+          # whitespace. If anything is off, re-find the exe instead of trusting
+          # the file (v0.4.1 lesson: the harness must never be the failure).
+          $installDir = ((Get-Content $env:RUNNER_TEMP\blink-install-dir.txt -ErrorAction SilentlyContinue | Select-Object -First 1) -replace '^install dir:\s*','').Trim().Trim('"')
+          if (-not $installDir -or -not (Test-Path $installDir)) {
+            $hit = Get-ChildItem "$env:LOCALAPPDATA","$env:ProgramFiles" -Filter "Blink.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $hit) { throw "install-dir file unusable and Blink.exe not found on disk" }
+            $installDir = $hit.DirectoryName
+            Write-Host "install dir recovered by search: $installDir"
+          }
+          if (-not (Test-Path (Join-Path $installDir "Blink.exe"))) { throw "Blink.exe missing in resolved install dir: $installDir" }
           $exe = Join-Path $installDir "Blink.exe"
           Start-Process -FilePath $exe
           Start-Sleep -Seconds 20
