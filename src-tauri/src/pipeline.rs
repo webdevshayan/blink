@@ -145,7 +145,7 @@ pub async fn run_goal(app: AppHandle, goal: String) -> Result<String, String> {
 async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> Result<String, String> {
     let started = std::time::Instant::now();
     let planner = build_planner(app, settings).await?;
-    let (mw, mh, _mx, _my, scale) = crate::primary_monitor();
+    let (mw, mh, _mx, _my, _scale) = crate::primary_monitor();
 
     // capture the screen for the planner
     let screen_b64 = tokio::task::spawn_blocking(move || -> Result<String, String> {
@@ -204,7 +204,11 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
         }
         // visual-only actions go straight to the overlay, zero latency (§5)
         if action.is_visual_only() {
-            emit_visual(app, action, scale);
+            let mons = app
+                .try_state::<crate::AppShared>()
+                .map(|st| st.monitors.lock().unwrap().clone())
+                .unwrap_or_default();
+            emit_visual(app, action, &mons);
             continue;
         }
         // safety gate (§ safety requirements)
@@ -280,25 +284,54 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
 }
 
 /// Forward visual-only actions to the overlay (annotate / orb family).
-fn emit_visual(app: &AppHandle, action: &PlannedAction, scale: f64) {
+/// Agent coordinates are virtual-desktop physical px (§6.4); they are routed
+/// to the owning monitor and converted to monitor-local logical px here so
+/// every overlay window only draws what belongs to its screen.
+fn emit_visual(app: &AppHandle, action: &PlannedAction, mons: &[crate::monitors::MonitorInfo]) {
+    let route = |x: f64, y: f64| -> (usize, f64, f64) {
+        crate::monitors::to_monitor_local(mons, x as i32, y as i32)
+            .map(|(idx, lx, ly, _)| (idx, lx, ly))
+            .unwrap_or((0, x, y))
+    };
     match action {
         PlannedAction::Annotate(a) => {
-            let _ = scale;
-            emit(app, json!({"kind": "annotate", "annotation": serde_json::to_value(a).unwrap_or_default()}));
+            let (idx, mapped): (Option<usize>, Option<blink_annotate::Annotation>) = match a.anchor() {
+                Some([ax, ay]) => {
+                    let m = crate::monitors::to_monitor_local(mons, ax as i32, ay as i32);
+                    match m {
+                        Some((idx, _lx, _ly, s)) => {
+                            let inv = if s <= 0.0 { 1.0 } else { 1.0 / s };
+                            let origin = mons.iter().find(|m| m.index == idx).map(|m| (m.x, m.y)).unwrap_or((0, 0));
+                            let mut f = |x: f64, y: f64| ((x - origin.0 as f64) * inv, (y - origin.1 as f64) * inv);
+                            let mapped = a.clone().map_coords(&mut f, inv);
+                            (Some(idx), Some(mapped))
+                        }
+                        None => (None, None),
+                    }
+                }
+                // clear is monitor-less: broadcast to every overlay
+                None => (None, Some(a.clone())),
+            };
+            if let Some(mapped) = mapped {
+                emit(app, json!({"kind": "annotate", "monitor": idx, "annotation": serde_json::to_value(mapped).unwrap_or_default()}));
+            }
         }
         PlannedAction::OrbMove { x, y, .. } => {
-            emit(app, json!({"kind": "orb", "state": "acting", "x": x, "y": y}));
+            let (idx, lx, ly) = route(*x, *y);
+            emit(app, json!({"kind": "orb", "state": "acting", "x": lx, "y": ly, "monitor": idx}));
         }
         PlannedAction::OrbClick { x, y } => {
-            emit(app, json!({"kind": "orb-click", "x": x, "y": y}));
-            emit(app, json!({"kind": "orb", "state": "acting", "x": x, "y": y}));
+            let (idx, lx, ly) = route(*x, *y);
+            emit(app, json!({"kind": "orb-click", "x": lx, "y": ly, "monitor": idx}));
+            emit(app, json!({"kind": "orb", "state": "acting", "x": lx, "y": ly, "monitor": idx}));
         }
         PlannedAction::OrbState { state } => {
             emit(app, json!({"kind": "orb", "state": state, "x": null, "y": null}));
         }
         PlannedAction::OrbPark => {
             let s = Settings::load();
-            emit(app, json!({"kind": "orb", "state": "idle", "x": s.orb_x, "y": s.orb_y}));
+            let (idx, lx, ly) = route(s.orb_x, s.orb_y);
+            emit(app, json!({"kind": "orb", "state": "idle", "x": lx, "y": ly, "monitor": idx}));
         }
         _ => {}
     }

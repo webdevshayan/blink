@@ -2,6 +2,12 @@
 // canvas (agent primitives with duration fades), and the autopilot chip/box.
 // Physics constants come from the Visual Layer Addendum tuning table; the
 // position persists across restarts via orb_settle.
+//
+// Multi-monitor (§2.5/§6): one overlay window per monitor. Each instance
+// learns which monitor it covers (window label -> overlay_info) and works in
+// MONITOR-LOCAL LOGICAL px; the Rust runtime maps to/from the canonical
+// virtual-desktop physical space (§6.4 DPI rule). Events carry a `monitor`
+// index so each overlay only renders what belongs to its screen.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -20,6 +26,28 @@ const ctx = canvas.getContext("2d");
 let boxTimer = null;
 let finalTimer = null;
 
+// ---------------- which monitor am I on? (§2.5/§6) ----------------
+const MON = {
+  index: 0,
+  name: "",
+  ox: 0, // monitor origin in virtual-desktop physical px
+  oy: 0,
+  scale: window.devicePixelRatio || 1,
+};
+const monReady = (async () => {
+  try {
+    const label = window.__TAURI__.window.getCurrentWindow().label || "overlay";
+    MON.index = label === "overlay" ? 0 : parseInt(label.replace("overlay-m", ""), 10) || 0;
+    const info = await invoke("overlay_info");
+    MON.name = info.name || "";
+    MON.ox = info.x || 0;
+    MON.oy = info.y || 0;
+    MON.scale = info.scale || window.devicePixelRatio || 1;
+  } catch {
+    // single-monitor fallback: stay at index 0, devicePixelRatio scaling
+  }
+})();
+
 // ---------------- orb physics (§2 tuning table) ----------------
 const PHYS = {
   friction: 0.92,          // per 60 fps frame
@@ -36,6 +64,8 @@ let dragging = false;
 let physicsOn = false;
 const samples = [];
 let lastFrame = performance.now();
+let walls = [];          // [minx, miny, maxx, maxy] monitor-local logical
+let fullscreenActive = false; // §6.6: hide the Orb while a fullscreen app owns this screen
 
 function setOrb(x, y) {
   orbPos.x = Math.min(window.innerWidth - PHYS.size, Math.max(0, x));
@@ -49,14 +79,10 @@ function setOrb(x, y) {
   publishRect();
 }
 
-// physical-px rect of the orb, so the Rust watcher can toggle click-through
+// monitor-local logical rect; the runtime maps it to virtual-desktop
+// physical px per §6.4 (the Orb is the only hit-testable element, §6)
 function publishRect() {
-  const scale = window.devicePixelRatio || 1;
-  invoke("orb_rect", {
-    x: Math.round(orbPos.x * scale),
-    y: Math.round(orbPos.y * scale),
-    size: Math.round(PHYS.size * scale),
-  }).catch(() => {});
+  invoke("orb_rect", { x: orbPos.x, y: orbPos.y, size: PHYS.size }).catch(() => {});
 }
 
 // drag: follows cursor exactly; ring buffer of samples for the flick (§2.1)
@@ -90,6 +116,20 @@ orb.addEventListener("pointerup", (e) => {
   invoke("orb_settle", { x: orbPos.x, y: orbPos.y, resting: !physicsOn }).catch(() => {});
 });
 
+// resolve an AABB overlap against one wall: reflect on the axis with the
+// smallest penetration, like the screen edges (§2.5 Phase-2 walls)
+function resolveWall(x, y, w) {
+  const px0 = x, py0 = y, px1 = x + PHYS.size, py1 = y + PHYS.size;
+  const hit = px1 > w[0] && px0 < w[2] && py1 > w[1] && py0 < w[3];
+  if (!hit) return null;
+  const penL = px1 - w[0], penR = w[2] - px0, penT = py1 - w[1], penB = w[3] - py0;
+  const minPen = Math.min(penL, penR, penT, penB);
+  if (minPen === penT) return { x, y: w[1] - PHYS.size, vx: vel.x, vy: -Math.abs(vel.y) * PHYS.restitution };
+  if (minPen === penB) return { x, y: w[3], vx: vel.x, vy: Math.abs(vel.y) * PHYS.restitution };
+  if (minPen === penL) return { x: w[0] - PHYS.size, y, vx: -Math.abs(vel.x) * PHYS.restitution, vy: vel.y };
+  return { x: w[2], y, vx: Math.abs(vel.x) * PHYS.restitution, vy: vel.y };
+}
+
 // physics loop (§2.3): momentum + friction + screen-edge bounce
 function physicsTick(now) {
   const dt = Math.min(50, now - lastFrame) / 1000;
@@ -104,6 +144,10 @@ function physicsTick(now) {
     if (x > maxX) { x = maxX; vel.x = -Math.abs(vel.x) * PHYS.restitution; }
     if (y < 0) { y = 0; vel.y = Math.abs(vel.y) * PHYS.restitution; }
     if (y > maxY) { y = maxY; vel.y = -Math.abs(vel.y) * PHYS.restitution; }
+    for (const w of walls) {
+      const r = resolveWall(x, y, w);
+      if (r) { x = r.x; y = r.y; vel.x = r.vx; vel.y = r.vy; }
+    }
     const decay = Math.pow(PHYS.friction, dt * 60);
     vel.x *= decay;
     vel.y *= decay;
@@ -254,7 +298,9 @@ function drawCanvas(now) {
 }
 
 function renderLoop(now) {
-  if (annotations.length || ripples.length) drawCanvas(now);
+  // §6.6: while a fullscreen-exclusive app owns this monitor, the layer is
+  // hidden and fades are paused (shapes survive, unfaded)
+  if (!fullscreenActive && (annotations.length || ripples.length)) drawCanvas(now);
   requestAnimationFrame(renderLoop);
 }
 requestAnimationFrame(renderLoop);
@@ -291,103 +337,154 @@ listen("blink://event", (ev) => {
   const scale = p.scale || 1;
   switch (p.kind) {
     case "orb":
+      // state transitions are global; position tweens route to the owner
+      if (p.monitor != null && p.monitor !== MON.index) {
+        setOrbState(p.state, false);
+        break;
+      }
       setOrbState(p.state, true);
-      if (p.x != null && p.y != null) tweenOrb(p.x / scale, p.y / scale);
+      if (p.x != null && p.y != null) tweenOrb(p.x, p.y);
       break;
     case "orb-click":
-      if (p.x != null) ripples.push({ x: p.x / scale, y: p.y / scale, born: performance.now() });
+      if (p.monitor != null && p.monitor !== MON.index) break;
+      if (p.x != null) ripples.push({ x: p.x, y: p.y, born: performance.now() });
       break;
     case "annotate":
+      if (p.monitor != null && p.monitor !== MON.index) break;
       annotations.push({ primitive: p.annotation, born: performance.now(), duration: p.annotation.duration_ms || 4000 });
       break;
     case "pipeline-step":
-      chip.innerHTML = "<b>Blink</b> · [" + p.tier + "] " + p.label;
-      chip.style.display = "block";
+      if (MON.index === 0) {
+        chip.innerHTML = "<b>Blink</b> · [" + p.tier + "] " + p.label;
+        chip.style.display = "block";
+      }
       break;
     case "pipeline-done":
-      chip.style.display = "none";
-      showFinal(p.label, false);
+      if (MON.index === 0) { chip.style.display = "none"; showFinal(p.label, false); }
       break;
     case "pipeline-error":
     case "pipeline-step-failed":
-      chip.style.display = "none";
-      showFinal(p.label, true);
+      if (MON.index === 0) { chip.style.display = "none"; showFinal(p.label, true); }
       break;
     case "pipeline-cancelled":
-      chip.style.display = "none";
-      showFinal(p.label, true);
+      if (MON.index === 0) { chip.style.display = "none"; showFinal(p.label, true); }
       break;
     case "gate":
-      chip.innerHTML = "<b>Blink</b> · waiting for your confirmation — " + p.label;
-      chip.style.display = "block";
+      if (MON.index === 0) {
+        chip.innerHTML = "<b>Blink</b> · waiting for your confirmation — " + p.label;
+        chip.style.display = "block";
+      }
       setOrbState("blocked", false);
       break;
     case "yield":
-      chip.style.display = "none";
-      showFinal(p.label, false);
+      if (MON.index === 0) { chip.style.display = "none"; showFinal(p.label, false); }
       break;
     // legacy autopilot
     case "start":
-      chip.innerHTML = "<b>Blink</b> · " + p.label;
-      chip.style.display = "block";
-      banner.style.display = "none";
-      final.style.display = "none";
+      if (MON.index === 0) {
+        chip.innerHTML = "<b>Blink</b> · " + p.label;
+        chip.style.display = "block";
+        banner.style.display = "none";
+        final.style.display = "none";
+      }
       break;
     case "screen":
-      chip.innerHTML = "<b>Blink</b> · step " + p.step + " · watching";
+      if (MON.index === 0) chip.innerHTML = "<b>Blink</b> · step " + p.step + " · watching";
       break;
     case "action":
-      chip.innerHTML = "<b>Blink</b> · step " + p.step + " · " + p.label;
-      if (p.x != null && p.y != null) showBox(p.x, p.y, scale, p.label.split(" ")[0]);
-      banner.style.display = "none";
+      if (MON.index === 0) {
+        chip.innerHTML = "<b>Blink</b> · step " + p.step + " · " + p.label;
+        if (p.x != null && p.y != null) showBox(p.x, p.y, scale, p.label.split(" ")[0]);
+        banner.style.display = "none";
+      }
       break;
     case "paused":
-      chip.style.display = "none";
-      banner.textContent = p.label;
-      banner.style.display = "block";
-      hideBox();
+      if (MON.index === 0) {
+        chip.style.display = "none";
+        banner.textContent = p.label;
+        banner.style.display = "block";
+        hideBox();
+      }
       break;
     case "resumed":
-      banner.style.display = "none";
-      chip.style.display = "block";
+      if (MON.index === 0) { banner.style.display = "none"; chip.style.display = "block"; }
       break;
     case "stopped":
     case "limit":
     case "error":
-      banner.style.display = "none";
-      chip.style.display = "none";
-      showFinal(p.label, true);
+      if (MON.index === 0) {
+        banner.style.display = "none";
+        chip.style.display = "none";
+        showFinal(p.label, true);
+      }
       break;
     case "done":
     case "answer":
-      banner.style.display = "none";
-      chip.style.display = "none";
-      showFinal(p.label, false);
-      break;
-    case "session-end":
-      if (p.label && p.label.toLowerCase().startsWith("error")) {
-        showFinal(p.label, true);
-      } else if (p.label && !final.textContent) {
+      if (MON.index === 0) {
+        banner.style.display = "none";
+        chip.style.display = "none";
         showFinal(p.label, false);
       }
-      chip.style.display = "none";
+      break;
+    case "session-end":
+      if (MON.index === 0) {
+        if (p.label && p.label.toLowerCase().startsWith("error")) {
+          showFinal(p.label, true);
+        } else if (p.label && !final.textContent) {
+          showFinal(p.label, false);
+        }
+        chip.style.display = "none";
+      }
       break;
   }
 });
 
-// restore the persisted orb position
+// §6.6 fullscreen hide: emitted only on state change, per monitor
+listen("overlay:fullscreen", (ev) => {
+  const p = ev.payload;
+  if (p.monitor !== MON.index) return;
+  const was = fullscreenActive;
+  fullscreenActive = !!p.active;
+  orb.style.display = fullscreenActive ? "none" : "";
+  orbRing.style.display = fullscreenActive ? "none" : "";
+  orbState.style.display = fullscreenActive ? "none" : orbState.style.display;
+  if (fullscreenActive) {
+    physicsOn = false;
+    vel = { x: 0, y: 0 };
+    if (dragging) dragging = false;
+  } else if (was) {
+    publishRect(); // re-publish so hover hit-testing follows the visible Orb
+  }
+});
+
+// §2.5 Phase-2 walls (settings.window_collision): monitor-local logical AABBs
+listen("blink://walls", (ev) => {
+  const p = ev.payload;
+  if (p.monitor == null) { walls = []; return; }
+  if (p.monitor !== MON.index) return;
+  walls = p.walls || [];
+});
+
+// restore the persisted orb position: route by monitor name (§2.6) with the
+// v0.4.1-and-below legacy value best-effort-restored on the primary only
 (async () => {
+  await monReady;
   try {
     const s = await invoke("settings_get");
-    if (s && s.orb_x != null) {
+    if (s && s.orb_x != null && s.orb_y != null) {
       PHYS.size = s.orb_size_px || 56;
       PHYS.friction = s.friction || 0.92;
       PHYS.restitution = s.restitution || 0.55;
       PHYS.throw_threshold = s.throw_threshold || 120;
       orb.style.width = PHYS.size + "px";
       orb.style.height = PHYS.size + "px";
-      const scale = window.devicePixelRatio || 1;
-      setOrb(s.orb_x / scale, s.orb_y / scale);
+      if (s.orb_monitor && s.orb_monitor === MON.name) {
+        setOrb((s.orb_x - MON.ox) / MON.scale, (s.orb_y - MON.oy) / MON.scale);
+      } else if (!s.orb_monitor && MON.index === 0) {
+        setOrb(s.orb_x / MON.scale, s.orb_y / MON.scale);
+      } else {
+        setOrb(orbPos.x, orbPos.y);
+      }
     } else {
       setOrb(orbPos.x, orbPos.y);
     }

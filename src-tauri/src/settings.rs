@@ -24,9 +24,17 @@ pub struct Settings {
     pub allow_dangerous: bool,
     pub custom_instructions: String,
     /// orb feel (Visual Layer Addendum §2 tuning table)
+    /// orb resting position in virtual-desktop physical px (§2.6) — negative
+    /// values are normal (a monitor left of / above the primary)
     pub orb_x: f64,
     pub orb_y: f64,
+    /// monitor the orb last lived on (name as reported by the OS snapshot;
+    /// empty = legacy single-monitor value from v0.4.1-and-below)
+    pub orb_monitor: String,
     pub orb_size_px: f64,
+    /// Phase-2 advanced mode: visible top-level windows act as bounce walls
+    /// (§2.5). Default off.
+    pub window_collision: bool,
     pub friction: f64,
     pub restitution: f64,
     pub throw_threshold: f64,
@@ -48,7 +56,9 @@ impl Default for Settings {
             custom_instructions: String::new(),
             orb_x: 1240.0,
             orb_y: 780.0,
+            orb_monitor: String::new(),
             orb_size_px: 56.0,
+            window_collision: false,
             friction: 0.92,
             restitution: 0.55,
             throw_threshold: 120.0,
