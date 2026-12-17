@@ -2,6 +2,7 @@ mod asr;
 mod boot;
 mod offline;
 mod pipeline;
+mod physics;
 mod screen_impl;
 mod settings;
 mod voice;
@@ -422,14 +423,103 @@ async fn orb_press(app: AppHandle) -> Result<bool, String> {
         return Ok(false);
     };
     let before = w.outer_position().map_err(|e| e.to_string())?;
+
+    // §2.3 throw: sample the OS drag while it runs, estimate release velocity
+    // from the last ~120 ms, and glide when the flick clears the threshold.
+    let drag_w = w.clone();
+    let samples = std::sync::Arc::new(std::sync::Mutex::new(physics::SampleBuffer::default()));
+    let sampler_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sampler = {
+        let samples = samples.clone();
+        let stop = sampler_stop.clone();
+        std::thread::spawn(move || {
+            let mut last_pos: Option<(i32, i32)> = None;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(pos) = drag_w.outer_position() {
+                    if Some((pos.x, pos.y)) != last_pos {
+                        last_pos = Some((pos.x, pos.y));
+                        let now = std::time::Instant::now();
+                        let mut buf = samples.lock().unwrap();
+                        buf.push(physics::Sample {
+                            t_ms: now.elapsed().as_millis() as u64,
+                            x: pos.x as f64,
+                            y: pos.y as f64,
+                        });
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        })
+    };
+
     w.start_dragging().map_err(|e| e.to_string())?;
+    sampler_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = sampler.join();
+
     let after = w.outer_position().unwrap_or(before);
     let clicked = after == before;
-    let mut s = settings::Settings::load();
+    let cfg = settings::Settings::load();
+    let thrown = {
+        let (vx, vy) = samples.lock().unwrap().velocity().unwrap_or((0.0, 0.0));
+        physics::should_throw(vx, vy, &physics::ThrowConfig {
+            friction: cfg.friction,
+            restitution: cfg.restitution,
+            throw_threshold: cfg.throw_threshold,
+            rest_threshold: cfg.rest_threshold,
+        })
+    };
+
+    if thrown {
+        // Glide in a background thread: the command returns immediately (the
+        // click semantics stay untouched) and the rest position is persisted
+        // when the physics stops (§2.6 persistence, physical px).
+        let glide_w = w.clone();
+        let start = (after.x as f64, after.y as f64);
+        let (vx, vy) = samples.lock().unwrap().velocity().unwrap_or((0.0, 0.0));
+        let bounds = physics_desktop_bounds();
+        let pcfg = physics::ThrowConfig {
+            friction: cfg.friction,
+            restitution: cfg.restitution,
+            throw_threshold: cfg.throw_threshold,
+            rest_threshold: cfg.rest_threshold,
+        };
+        std::thread::spawn(move || {
+            let (rest, _steps) = physics::simulate(start, (vx, vy), &bounds, &pcfg);
+            let _ = glide_w.set_position(tauri::PhysicalPosition::new(
+                rest.0.round() as i32,
+                rest.1.round() as i32,
+            ));
+            let mut s = settings::Settings::load();
+            s.orb_x = rest.0;
+            s.orb_y = rest.1;
+            let _ = s.save();
+        });
+        return Ok(clicked);
+    }
+
+    let mut s = cfg;
     s.orb_x = after.x as f64;
     s.orb_y = after.y as f64;
     let _ = s.save();
     Ok(clicked)
+}
+
+/// Monitor rectangles for the throw clamp (§2.3 reflect off every screen
+/// edge; §2.6 the orb never escapes the virtual desktop). Independent of
+/// placement.rs on purpose: this branch wires physics only.
+fn physics_desktop_bounds() -> Vec<physics::Rect> {
+    match xcap::Monitor::all() {
+        Ok(mons) => mons
+            .iter()
+            .map(|m| physics::Rect {
+                x: m.x().unwrap_or(0) as i64,
+                y: m.y().unwrap_or(0) as i64,
+                w: m.width().unwrap_or(1280) as i64,
+                h: m.height().unwrap_or(800) as i64,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Expand/collapse the orb into the input card (autoresize textarea + mic
