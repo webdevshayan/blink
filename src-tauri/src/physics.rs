@@ -233,6 +233,19 @@ pub fn simulate(
     (p, steps)
 }
 
+/// Smoothstep ease-in-out (Addendum §2.1: agent moves glide over 150-250 ms,
+/// not teleport). Maps t in [0,1] -> [0,1] with zero velocity at both ends:
+/// `3t^2 - 2t^3`.
+pub fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    3.0 * t * t - 2.0 * t * t * t
+}
+
+/// Frames (16.6 ms cadence) for a tween of `ms` milliseconds, min 1.
+pub fn tween_frames(ms: f64) -> usize {
+    ((ms / (1000.0 / 60.0)).round() as usize).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +399,28 @@ mod tests {
         let r = bounds[0];
         assert!(rest.0 >= r.x as f64 && rest.0 + ORB_SIZE_PX as f64 <= r.right() as f64);
         assert!(rest.1 >= r.y as f64 && rest.1 + ORB_SIZE_PX as f64 <= r.bottom() as f64);
+    }
+
+    #[test]
+    fn ease_in_out_endpoints_and_mid() {
+        assert!((ease_in_out(0.0)).abs() < 1e-9);
+        assert!((ease_in_out(1.0) - 1.0).abs() < 1e-9);
+        assert!((ease_in_out(0.5) - 0.5).abs() < 1e-9);
+        assert!((ease_in_out(0.25) - 0.15625).abs() < 1e-9, "slow start");
+        assert!((ease_in_out(0.75) - 0.84375).abs() < 1e-9, "slow finish");
+    }
+
+    #[test]
+    fn ease_in_out_clamps_out_of_range() {
+        assert!((ease_in_out(-3.0)).abs() < 1e-9);
+        assert!((ease_in_out(7.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tween_frames_minimum_one() {
+        assert_eq!(tween_frames(0.0), 1);
+        assert_eq!(tween_frames(250.0), 15);
+        assert_eq!(tween_frames(1000.0), 60);
     }
 
     #[test]

@@ -424,6 +424,10 @@ async fn orb_press(app: AppHandle) -> Result<bool, String> {
     };
     let before = w.outer_position().map_err(|e| e.to_string())?;
 
+    // §2.4 USER-DRAG ALWAYS WINS: kill any in-flight agent glide (tween or
+    // throw) before the OS drag takes over the window.
+    cancel_current_glide();
+
     // §2.3 throw: sample the OS drag while it runs, estimate release velocity
     // from the last ~120 ms, and glide when the flick clears the threshold.
     let drag_w = w.clone();
@@ -483,8 +487,33 @@ async fn orb_press(app: AppHandle) -> Result<bool, String> {
             throw_threshold: cfg.throw_threshold,
             rest_threshold: cfg.rest_threshold,
         };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        cancel_current_glide();
+        register_glide(stop.clone());
         std::thread::spawn(move || {
-            let (rest, _steps) = physics::simulate(start, (vx, vy), &bounds, &pcfg);
+            // cooperative stop: bail out the moment a user grab cancels us
+            let (rest, _steps) = {
+                let mut cur = start;
+                let mut vel = (vx, vy);
+                let mut done = (start, 0usize);
+                for _ in 0..900 {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let (np, nv, _b) = physics::step(cur, vel, 1000.0 / 60.0, &bounds, &pcfg);
+                    let _ = glide_w.set_position(tauri::PhysicalPosition::new(
+                        np.0.round() as i32,
+                        np.1.round() as i32,
+                    ));
+                    cur = np;
+                    vel = nv;
+                    if physics::speed(nv.0, nv.1) < pcfg.rest_threshold {
+                        done = (np, 1);
+                        break;
+                    }
+                }
+                done
+            };
             let _ = glide_w.set_position(tauri::PhysicalPosition::new(
                 rest.0.round() as i32,
                 rest.1.round() as i32,
@@ -507,6 +536,62 @@ async fn orb_press(app: AppHandle) -> Result<bool, String> {
 /// Monitor rectangles for the throw clamp (§2.3 reflect off every screen
 /// edge; §2.6 the orb never escapes the virtual desktop). Independent of
 /// placement.rs on purpose: this branch wires physics only.
+/// The currently running orb glide (agent orb_move tween or throw glide).
+/// §2.4 USER-DRAG ALWAYS WINS: orb_press cancels whatever glide is in flight
+/// within one sampler tick (~16 ms, well inside the 50 ms budget) before the
+/// OS drag takes the window.
+static CURRENT_GLIDE: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+    std::sync::Mutex::new(None);
+
+fn cancel_current_glide() {
+    if let Ok(guard) = CURRENT_GLIDE.lock() {
+        if let Some(flag) = guard.as_ref() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+fn register_glide(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    if let Ok(mut guard) = CURRENT_GLIDE.lock() {
+        *guard = Some(flag);
+    }
+}
+
+/// §2.2 agent orb_move: glide the orb window to (tx, ty) physical virtual-
+/// desktop px over ~`ms` (default 220 ms, inside the 150-250 ms tween band)
+/// with smoothstep ease-in-out. Interruptible every frame via the §2.4
+/// cancel flag; runs on its own thread so the action critical path (the
+/// time-to-first-action budget) is never blocked — visual-only by law.
+pub fn orb_glide_to(app: &AppHandle, tx: f64, ty: f64, ms: f64) {
+    let Some(w) = app.get_webview_window("orb") else {
+        return;
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    cancel_current_glide();
+    register_glide(stop.clone());
+    let start = match w.outer_position() {
+        Ok(p) => (p.x as f64, p.y as f64),
+        Err(_) => return,
+    };
+    let frames = physics::tween_frames(ms);
+    std::thread::spawn(move || {
+        for i in 1..=frames {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let t = i as f64 / frames as f64;
+            let k = physics::ease_in_out(t);
+            let x = start.0 + (tx - start.0) * k;
+            let y = start.1 + (ty - start.1) * k;
+            let _ = w.set_position(tauri::PhysicalPosition::new(
+                x.round() as i32,
+                y.round() as i32,
+            ));
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    });
+}
+
 fn physics_desktop_bounds() -> Vec<physics::Rect> {
     match xcap::Monitor::all() {
         Ok(mons) => mons
