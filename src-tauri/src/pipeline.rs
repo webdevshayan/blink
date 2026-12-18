@@ -8,6 +8,8 @@
 
 use base64::Engine as _;
 use blink_llm::{Planner, PlanContext, PlannedAction};
+use blink_orb::events::OrbStatePayload;
+use blink_orb::state::{OrbState, OrbStateChanged, OrbStateMachine, ERROR_FLASH_MS};
 use blink_safety::{GateDecision, GateManager, HeuristicJudge, Judgement};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,8 @@ pub struct PipelineState {
     pub running: AtomicBool,
     /// last physical cursor sample for the mouse-yield interrupt (§3.3)
     pub last_cursor: Mutex<(i32, i32)>,
+    /// the orb brain (blink-orb §3.2): the six-state machine driving the orb
+    pub orb: Mutex<OrbStateMachine>,
 }
 
 impl Default for PipelineState {
@@ -35,12 +39,64 @@ impl Default for PipelineState {
             cancel: AtomicBool::new(false),
             running: AtomicBool::new(false),
             last_cursor: Mutex::new((0, 0)),
+            orb: Mutex::new(OrbStateMachine::new()),
         }
     }
 }
 
 fn emit(app: &AppHandle, payload: serde_json::Value) {
     let _ = app.emit("blink://event", payload);
+}
+
+/// The shipped orb frontend listens on `blink://event` with `kind:"orb"`.
+fn payload_legacy_json(state: OrbState) -> serde_json::Value {
+    json!({"kind": "orb", "state": state, "x": null, "y": null})
+}
+
+/// Emit one applied orb-state change on both event lanes: the typed
+/// `orb:state` contract (blink-orb events.rs, consumed by the overlay UI)
+/// and the legacy `kind:"orb"` payload the shipped orb frontend listens on.
+fn orb_emit_change(app: &AppHandle, change: &OrbStateChanged) {
+    let payload = OrbStatePayload::new(change.to, change.reason.clone());
+    emit(app, json!({"kind": "orb-state", "from": change.from, "state": change.to, "reason": change.reason}));
+    let _ = app.emit(
+        blink_orb::events::EV_ORB_STATE,
+        serde_json::to_value(&payload).unwrap_or_default(),
+    );
+    emit(app, payload_legacy_json(change.to));
+}
+
+/// Drive the orb state machine through a runtime phase (§3.2). Visual-only:
+/// a rejected transition is logged and dropped, it never blocks the action.
+fn orb_transition(app: &AppHandle, to: OrbState, reason: &str) {
+    let state = app.state::<PipelineState>();
+    let changes = match state.orb.lock().unwrap().transition_via_idle(to, reason) {
+        Ok(changes) => changes,
+        Err(e) => {
+            crate::boot::log(&format!("orb state rejected: {e}"));
+            return;
+        }
+    };
+    for change in &changes {
+        orb_emit_change(app, change);
+    }
+}
+
+/// §3.2: the red flash recovers to idle automatically after ERROR_FLASH_MS.
+fn orb_error_with_recover(app: &AppHandle) {
+    orb_transition(app, OrbState::Error, "step-failed");
+    let recover = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ERROR_FLASH_MS));
+        let state = recover.state::<PipelineState>();
+        // Bind the owned result while the guard is alive in statement position —
+        // consuming the lock chain in tail position makes the MutexGuard temporary
+        // outlive `state` (E0597, windows-check run 50217066333).
+        let change = state.orb.lock().unwrap().transition(OrbState::Idle, "auto-recover").ok();
+        if let Some(change) = change {
+            orb_emit_change(&recover, &change);
+        }
+    });
 }
 
 /// Build the planner per settings: cloud BYOK, local Ollama, or the
@@ -178,9 +234,9 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
             .then(|| settings.custom_instructions.clone()),
     };
 
-    emit(app, json!({"kind": "orb", "state": "thinking", "x": null, "y": null}));
+    orb_transition(app, OrbState::Thinking, "plan-start");
     let plan = planner.plan(&ctx).await.map_err(|e| format!("planner: {e}"))?;
-    emit(app, json!({"kind": "orb", "state": "acting", "x": null, "y": null}));
+    orb_transition(app, OrbState::Acting, "acting-start");
 
     // The Windows backend, wired to the vision planner for VLM grounding.
     let ground_planner = build_grounder(app, settings).await?;
@@ -204,6 +260,7 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
     for action in &plan {
         if app.state::<PipelineState>().cancel.load(Ordering::SeqCst) {
             emit(app, json!({"kind": "pipeline-cancelled", "label": "stopped by user"}));
+            orb_transition(app, OrbState::Idle, "cancelled");
             return Ok("cancelled".into());
         }
         // visual-only actions go straight to the overlay, zero latency (§5)
@@ -217,6 +274,7 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
         match decision {
             GateDecision::Blocked { reason } => {
                 emit(app, json!({"kind": "gate-blocked", "label": reason}));
+                orb_transition(app, OrbState::Blocked, &reason);
                 return Ok(format!("blocked: {reason}"));
             }
             GateDecision::NeedsConfirmation { gate_id, action: label, judgement } => {
@@ -226,6 +284,7 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
                 loop {
                     if app.state::<PipelineState>().cancel.load(Ordering::SeqCst) {
                         let _ = app.state::<PipelineState>().gates.lock().unwrap().resolve(gate_id, false);
+                        orb_transition(app, OrbState::Idle, "cancelled-at-gate");
                         return Ok("cancelled at gate".into());
                     }
                     let resolution = app.state::<PipelineState>().gate_resolutions.lock().unwrap().remove(&gate_id);
@@ -234,6 +293,7 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
                             let acted = app.state::<PipelineState>().gates.lock().unwrap().resolve(gate_id, yes);
                             approved = matches!(acted, Ok(Some(_)));
                             if !approved {
+                                orb_transition(app, OrbState::Idle, "gate-denied");
                                 return Ok("gate denied".into());
                             }
                             break;
@@ -274,11 +334,12 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
             }
             Err(e) => {
                 emit(app, json!({"kind": "pipeline-step-failed", "label": e.to_string()}));
+                orb_error_with_recover(app);
                 return Err(e.to_string());
             }
         }
     }
-    emit(app, json!({"kind": "orb", "state": "idle", "x": null, "y": null}));
+    orb_transition(app, OrbState::Idle, "session-done");
     let summary = summaries.join("; ");
     Ok(if summary.is_empty() { "done".into() } else { summary })
 }
@@ -303,10 +364,33 @@ fn emit_visual(app: &AppHandle, action: &PlannedAction, scale: f64) {
             emit(app, json!({"kind": "orb", "state": "acting", "x": x, "y": y}));
         }
         PlannedAction::OrbState { state } => {
-            emit(app, json!({"kind": "orb", "state": state, "x": null, "y": null}));
+            // §6 runtime integration: the agent's explicit state request goes
+            // through the machine (strict graph; a rejection is logged and
+            // the visual lane moves on, never blocking the action).
+            let st = app.state::<PipelineState>();
+            // Bind the owned result first (statement position) so the MutexGuard
+            // temporary drops before `st` — tail-position lock chains hit E0597
+            // (windows-check run 50217066333).
+            let result = st.orb.lock().unwrap().transition(*state, "agent:orb_state");
+            match result {
+                Ok(change) => orb_emit_change(app, &change),
+                Err(e) => crate::boot::log(&format!("orb_state tool rejected: {e}")),
+            }
         }
         PlannedAction::OrbPark => {
             let s = Settings::load();
+            let st = app.state::<PipelineState>();
+            match st.orb.lock().unwrap().transition(OrbState::Idle, "agent:orb_park") {
+                Ok(change) => {
+                    let payload = OrbStatePayload::new(change.to, change.reason.clone());
+                    emit(app, json!({"kind": "orb-state", "from": change.from, "state": change.to, "reason": change.reason}));
+                    let _ = app.emit(
+                        blink_orb::events::EV_ORB_STATE,
+                        serde_json::to_value(&payload).unwrap_or_default(),
+                    );
+                }
+                Err(e) => crate::boot::log(&format!("orb_park rejected: {e}")),
+            }
             emit(app, json!({"kind": "orb", "state": "idle", "x": s.orb_x, "y": s.orb_y}));
         }
         _ => {}

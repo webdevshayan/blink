@@ -59,6 +59,12 @@ pub struct OrbStatePayload {
     pub reason: String,
 }
 
+impl OrbStatePayload {
+    pub fn new(state: OrbState, reason: impl Into<String>) -> Self {
+        Self { state, reason: reason.into() }
+    }
+}
+
 /// User grabbed the Orb while the agent was moving it (§3.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrbYield {
@@ -111,6 +117,17 @@ pub struct AnnotationPause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orb_state_payload_serializes_the_contract() {
+        let payload = OrbStatePayload::new(OrbState::Acting, "acting-start");
+        assert_eq!(payload.reason, "acting-start");
+        let v = serde_json::to_value(&payload).unwrap();
+        assert_eq!(v["state"], serde_json::json!("acting"));
+        assert_eq!(v["reason"], serde_json::json!("acting-start"));
+        let back: OrbStatePayload = serde_json::from_value(v).unwrap();
+        assert_eq!(back, payload);
+    }
 
     #[test]
     fn event_names_are_tauri_safe() {
