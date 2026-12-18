@@ -240,9 +240,23 @@ impl GateManager {
 
     /// Expire stale gates (TTL).
     pub fn sweep(&mut self) -> usize {
+        let cutoff = std::time::Instant::now()
+            .checked_sub(GATE_TTL)
+            .unwrap_or_else(std::time::Instant::now);
+        self.sweep_cutoff(cutoff)
+    }
+
+    /// Expire every gate created before `cutoff` (test-injectable clock —
+    /// `sweep()` delegates with `now - GATE_TTL`). Returns the swept count.
+    pub fn sweep_cutoff(&mut self, cutoff: std::time::Instant) -> usize {
         let before = self.pending.len();
-        self.pending.retain(|_, g| g.created.elapsed() < GATE_TTL);
+        self.pending.retain(|_, g| g.created > cutoff);
         before - self.pending.len()
+    }
+
+    /// True while `id` still awaits a decision (not swept, not resolved).
+    pub fn is_pending(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
     }
 
     pub fn pending_count(&self) -> usize {
@@ -257,6 +271,11 @@ impl GateManager {
 mod tests {
     use super::*;
     use blink_llm::PlannedAction;
+
+    fn irreversible_action() -> PlannedAction {
+        // any action classified Irreversible by the table
+        PlannedAction::UiaInvoke { target: "Delete permanently".into() }
+    }
 
     fn judged(a: &PlannedAction) -> Judgement {
         HeuristicJudge.judge(a)
@@ -301,6 +320,52 @@ mod tests {
         let d2 = gm.propose(&PlannedAction::OcrClick { text: "Delete all".into() }, Judgement::Irreversible);
         let id2 = if let GateDecision::NeedsConfirmation { gate_id, .. } = d2 { gate_id } else { panic!() };
         assert!(gm.resolve(id2, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn sweep_cutoff_expires_gates_older_than_cutoff() {
+        let mut gm = GateManager::new(false);
+        let d = gm.propose(&irreversible_action(), Judgement::Irreversible);
+        let id = match d { GateDecision::NeedsConfirmation { gate_id, .. } => gate_id, other => panic!("expected gate, got {other:?}") };
+        assert!(gm.is_pending(id));
+        // a cutoff of "now" is strictly after every created instant
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let cutoff = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // gate created BEFORE the cutoff -> swept
+        let swept = gm.sweep_cutoff(cutoff);
+        assert_eq!(swept, 1);
+        assert_eq!(gm.pending_count(), 0);
+        assert!(!gm.is_pending(id));
+        // resolving a swept gate reports unknown, never resurrects
+        assert!(gm.resolve(id, true).is_err());
+    }
+
+    #[test]
+    fn sweep_cutoff_keeps_gates_created_after_cutoff() {
+        let mut gm = GateManager::new(false);
+        let cutoff = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let d = gm.propose(&irreversible_action(), Judgement::Irreversible);
+        let id = match d { GateDecision::NeedsConfirmation { gate_id, .. } => gate_id, other => panic!("expected gate, got {other:?}") };
+        // created AFTER the cutoff -> kept
+        assert_eq!(gm.sweep_cutoff(cutoff), 0);
+        assert_eq!(gm.pending_count(), 1);
+        assert!(gm.is_pending(id));
+        // interrupt still clears everything
+        assert_eq!(gm.interrupt(), 1);
+        assert!(!gm.is_pending(id));
+    }
+
+    #[test]
+    fn is_pending_tracks_the_full_gate_lifecycle() {
+        let mut gm = GateManager::new(false);
+        assert!(!gm.is_pending(999));
+        let d = gm.propose(&irreversible_action(), Judgement::Irreversible);
+        let id = match d { GateDecision::NeedsConfirmation { gate_id, .. } => gate_id, other => panic!("expected gate, got {other:?}") };
+        assert!(gm.is_pending(id));
+        gm.resolve(id, true).unwrap();
+        assert!(!gm.is_pending(id));
     }
 
     #[test]

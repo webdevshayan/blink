@@ -469,6 +469,11 @@
         break;
       case "gate": addGate(p.gate_id, p.label || "needs approval"); setState("blocked", true); break;
       case "gate-blocked": setState("blocked", true); addLine("blocked: " + p.label, "warn"); break;
+      case "gates-expired":
+        document.querySelectorAll(".gateRow").forEach((r) => r.remove());
+        setState("idle", false);
+        addLine(p.label || "pending confirmations expired", "warn");
+        break;
       case "action":
         setState("acting", false);
         if (p.label) addLine("→ " + p.label, "");

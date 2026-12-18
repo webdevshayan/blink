@@ -228,18 +228,36 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
                         let _ = app.state::<PipelineState>().gates.lock().unwrap().resolve(gate_id, false);
                         return Ok("cancelled at gate".into());
                     }
-                    let resolution = app.state::<PipelineState>().gate_resolutions.lock().unwrap().remove(&gate_id);
-                    match resolution {
-                        Some(yes) => {
-                            let acted = app.state::<PipelineState>().gates.lock().unwrap().resolve(gate_id, yes);
-                            approved = matches!(acted, Ok(Some(_)));
-                            if !approved {
-                                return Ok("gate denied".into());
+                    // gate TTL janitor (§ safety): enforce the 30 s
+                    // confirmation window even without user activity. The
+                    // sweep existed in blink-safety but had zero callers,
+                    // so a pending gate waited forever when the user walked
+                    // away (dead-code defect, fixed 2026-12-19). Runs AFTER
+                    // the resolution pop so a last-instant approval is
+                    // honored before the window closes.
+                    {
+                        let resolution = app.state::<PipelineState>().gate_resolutions.lock().unwrap().remove(&gate_id);
+                        match resolution {
+                            Some(yes) => {
+                                let acted = app.state::<PipelineState>().gates.lock().unwrap().resolve(gate_id, yes);
+                                approved = matches!(acted, Ok(Some(_)));
+                                if !approved {
+                                    return Ok("gate denied".into());
+                                }
+                                break;
                             }
-                            break;
+                            None => {
+                                let mut gates = app.state::<PipelineState>().gates.lock().unwrap();
+                                gates.sweep();
+                                if !gates.is_pending(gate_id) {
+                                    drop(gates);
+                                    emit(app, json!({"kind": "gates-expired", "label": "confirmation window expired (30 s)"}));
+                                    return Ok(format!("gate expired: {label}"));
+                                }
+                            }
                         }
-                        None => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
                 let _ = approved;
             }
