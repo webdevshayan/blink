@@ -247,7 +247,8 @@ async fn run_goal_inner(app: &AppHandle, settings: &Settings, goal: String) -> R
                                 break;
                             }
                             None => {
-                                let mut gates = app.state::<PipelineState>().gates.lock().unwrap();
+                                let state = app.state::<PipelineState>();
+                                let mut gates = state.gates.lock().unwrap();
                                 gates.sweep();
                                 if !gates.is_pending(gate_id) {
                                     drop(gates);
