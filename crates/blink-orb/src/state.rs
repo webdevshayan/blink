@@ -143,6 +143,30 @@ impl OrbStateMachine {
         }
         None
     }
+
+    /// Runtime entry point: transition to `to`, and when the direct edge is
+    /// illegal because the runtime skipped a phase, reset through `Idle` and
+    /// apply the target. The §3.2 graph stays strict; this only encodes the
+    /// legal detour. From `Idle` there is no detour, so a truly impossible
+    /// request (e.g. Idle -> Blocked) still fails and the caller logs it.
+    pub fn transition_via_idle(
+        &mut self,
+        to: OrbState,
+        reason: impl Into<String>,
+    ) -> Result<Vec<OrbStateChanged>, TransitionError> {
+        let reason = reason.into();
+        match self.transition(to, reason.clone()) {
+            Ok(change) => Ok(vec![change]),
+            Err(TransitionError::Illegal { from, to }) => {
+                if from == OrbState::Idle {
+                    return Err(TransitionError::Illegal { from, to });
+                }
+                let reset = self.transition(OrbState::Idle, "phase-reset")?;
+                let change = self.transition(to, reason)?;
+                Ok(vec![reset, change])
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +220,66 @@ mod tests {
         m.transition(OrbState::Thinking, "plan").unwrap();
         m.transition(OrbState::Blocked, "gate").unwrap();
         assert!(m.transition(OrbState::Thinking, "blocked must resolve first").is_err());
+    }
+
+    #[test]
+    fn skipped_phase_walks_through_idle() {
+        // The runtime can jump Listening -> Acting when the planner answers
+        // without a visible thinking phase; §3.2 keeps the graph strict, so
+        // the runtime helper resets through Idle and applies the target.
+        let mut m = OrbStateMachine::new();
+        m.transition(OrbState::Listening, "asr-open").unwrap();
+        let changes =
+            m.transition_via_idle(OrbState::Acting, "planner-skipped-thinking").unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].from, OrbState::Listening);
+        assert_eq!(changes[0].to, OrbState::Idle);
+        assert_eq!(changes[1].to, OrbState::Acting);
+        assert_eq!(m.current(), OrbState::Acting);
+    }
+
+    #[test]
+    fn legal_direct_transition_is_single_change() {
+        let mut m = OrbStateMachine::new();
+        m.transition(OrbState::Thinking, "plan").unwrap();
+        let changes = m.transition_via_idle(OrbState::Acting, "act").unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].to, OrbState::Acting);
+    }
+
+    #[test]
+    fn blocked_session_restarts_cleanly() {
+        // A session that ended Blocked must not wedge the next session.
+        let mut m = OrbStateMachine::new();
+        m.transition(OrbState::Thinking, "plan").unwrap();
+        m.transition(OrbState::Acting, "act").unwrap();
+        m.transition(OrbState::Blocked, "gate").unwrap();
+        let changes = m.transition_via_idle(OrbState::Thinking, "next-session").unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].to, OrbState::Idle);
+        assert_eq!(changes[1].to, OrbState::Thinking);
+    }
+
+    #[test]
+    fn error_session_restarts_cleanly() {
+        let mut m = OrbStateMachine::new();
+        m.transition(OrbState::Acting, "act").unwrap();
+        m.transition(OrbState::Error, "step-failed").unwrap();
+        let changes = m.transition_via_idle(OrbState::Listening, "next-session").unwrap();
+        assert_eq!(changes[0].to, OrbState::Idle);
+        assert_eq!(changes[1].to, OrbState::Listening);
+    }
+
+    #[test]
+    fn impossible_from_idle_stays_impossible() {
+        // No session is running: a Blocked request has no legal path, not
+        // even through Idle (the machine must refuse, the runtime logs it).
+        let mut m = OrbStateMachine::new();
+        assert_eq!(
+            m.transition_via_idle(OrbState::Blocked, "no session"),
+            Err(TransitionError::Illegal { from: OrbState::Idle, to: OrbState::Blocked })
+        );
+        assert!(m.transition_via_idle(OrbState::Error, "no session").is_err());
     }
 
     #[test]
