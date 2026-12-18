@@ -8,6 +8,7 @@
 //! full-screen overlay (that was the WebView2 memory hog a858451 killed).
 
 use crate::placement::{self, MonitorRect};
+use device_query::DeviceQuery;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The monitor the draw session happens on (the one under the cursor at

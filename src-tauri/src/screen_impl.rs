@@ -364,7 +364,7 @@ pub fn capture_region(
         .into_iter()
         .nth(monitor_idx)
         .ok_or_else(|| "monitor not found".to_string())?;
-    let img = mon.capture_image().map_err(e)?;
+    let mut img = mon.capture_image().map_err(e)?;
     let ox = mon.x().unwrap_or(0) as f64;
     let oy = mon.y().unwrap_or(0) as f64;
     // virtual-desktop physical -> monitor-local image px, clamped to the frame
@@ -373,7 +373,8 @@ pub fn capture_region(
     let y = (((ry - oy).round() as i64).max(0) as u32).min(img.height().saturating_sub(1));
     let w = (rw.round() as u32).clamp(4, img.width() - x);
     let h = (rh.round() as u32).clamp(4, img.height() - y);
-    let cropped = image::imageops::crop(&img, x, y, w, h);
+    // imageops::crop takes &mut — the frame is read for the clamps above, then cropped in place
+    let cropped = image::imageops::crop(&mut img, x, y, w, h);
     let rgb = image::DynamicImage::ImageRgba8(cropped.to_image()).into_rgb8();
     let mut jpeg = Vec::new();
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
