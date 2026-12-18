@@ -89,7 +89,11 @@ fn orb_error_with_recover(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(ERROR_FLASH_MS));
         let state = recover.state::<PipelineState>();
-        if let Ok(change) = state.orb.lock().unwrap().transition(OrbState::Idle, "auto-recover") {
+        // Bind the owned result while the guard is alive in statement position —
+        // consuming the lock chain in tail position makes the MutexGuard temporary
+        // outlive `state` (E0597, windows-check run 50217066333).
+        let change = state.orb.lock().unwrap().transition(OrbState::Idle, "auto-recover").ok();
+        if let Some(change) = change {
             orb_emit_change(&recover, &change);
         }
     });
@@ -364,7 +368,11 @@ fn emit_visual(app: &AppHandle, action: &PlannedAction, scale: f64) {
             // through the machine (strict graph; a rejection is logged and
             // the visual lane moves on, never blocking the action).
             let st = app.state::<PipelineState>();
-            match st.orb.lock().unwrap().transition(*state, "agent:orb_state") {
+            // Bind the owned result first (statement position) so the MutexGuard
+            // temporary drops before `st` — tail-position lock chains hit E0597
+            // (windows-check run 50217066333).
+            let result = st.orb.lock().unwrap().transition(*state, "agent:orb_state");
+            match result {
                 Ok(change) => orb_emit_change(app, &change),
                 Err(e) => crate::boot::log(&format!("orb_state tool rejected: {e}")),
             }
