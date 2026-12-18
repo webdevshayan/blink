@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Blink orb window (v0.6.0 is orb-only: no panel, no settings)",
-  "windows": ["orb"],
+  "description": "Blink orb window and temporary draw window (v0.6.0 is orb-only; draw is the Right-Alt look-here lane)",
+  "windows": ["orb", "draw"],
   "permissions": ["core:default"]
 }
