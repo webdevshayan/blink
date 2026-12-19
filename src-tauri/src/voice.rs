@@ -76,7 +76,14 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
         // realtime capture thread: mic → 16 kHz mono → ring
         let app_cap = app.clone();
         std::thread::spawn(move || -> Result<(), String> {
-            use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+            // v0.6.0 fix (b1 adversarial pass): a failed capture start used to
+            // return Err into the void — the thread Result was dropped,
+            // `active` stayed true, start_voice early-returned Ok on every
+            // retry, the mic never captured, and the worker thread ticked
+            // forever at zero level. capture_exit flips the flag back off so
+            // the guard re-opens, and the error is surfaced to the orb.
+            let started = (|| -> Result<(), String> {
+                use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
             let host = cpal::default_host();
             let device = host.default_input_device().ok_or("no microphone found")?;
             let cfg = device.default_input_config().map_err(|e| e.to_string())?;
@@ -136,6 +143,15 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
             }
             drop(stream);
             Ok(())
+            })();
+            let out = capture_exit(&app_cap.state::<VoiceState>().active, started);
+            if let Err(e) = &out {
+                let _ = app_cap.emit(
+                    "blink://event",
+                    json!({"kind": "voice-error", "label": e.clone()}),
+                );
+            }
+            out
         });
 
         // worker thread: ring → VAD → segmenter → ASR → events → pipeline
@@ -173,6 +189,21 @@ pub fn start_voice(app: AppHandle) -> Result<(), String> {
         return Err("Voice capture is Windows-only in v0.2; type the goal instead.".into());
     }
     Ok(())
+}
+
+/// Pure exit decision for the capture thread (v0.6.0 fix, b1 adversarial
+/// pass). A failed mic-capture start MUST flip `VoiceState::active` back off
+/// so `start_voice`'s early-return guard re-opens (retry becomes possible and
+/// the worker thread exits at its next tick), and the error must reach the
+/// caller so the UI can surface it. Success leaves the flag untouched.
+fn capture_exit(active: &AtomicBool, res: Result<(), String>) -> Result<(), String> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            active.store(false, Ordering::SeqCst);
+            Err(e)
+        }
+    }
 }
 
 pub fn stop_voice(app: &AppHandle) {
@@ -282,4 +313,36 @@ fn run_from_voice(app: AppHandle, text: String) {
     tauri::async_runtime::spawn(async move {
         let _ = crate::pipeline::run_goal(app, goal).await;
     });
+}
+
+#[cfg(test)]
+mod capture_exit_tests {
+    use super::*;
+
+    #[test]
+    fn failure_reopens_start_guard_and_passes_error_through() {
+        let active = AtomicBool::new(true);
+        let err = capture_exit(&active, Err("no microphone found".into())).unwrap_err();
+        assert_eq!(err, "no microphone found");
+        assert!(
+            !active.load(Ordering::SeqCst),
+            "a failed start must flip active off (start_voice's early-return guard re-opens)"
+        );
+    }
+
+    #[test]
+    fn success_is_a_noop_on_the_flag() {
+        let active = AtomicBool::new(true);
+        assert!(capture_exit(&active, Ok(())).is_ok());
+        assert!(active.load(Ordering::SeqCst), "success must not flip the flag");
+    }
+
+    #[test]
+    fn retry_after_failure_attempts_a_fresh_capture() {
+        let active = AtomicBool::new(true);
+        let _ = capture_exit(&active, Err("device stream error".into()));
+        // simulate start_voice's early-return guard: it proceeds only when
+        // active is false
+        assert!(!active.load(Ordering::SeqCst), "retry must not early-return");
+    }
 }
